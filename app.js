@@ -74,6 +74,63 @@ function dernierePerf(journal, exId, avant) {
   return null;
 }
 
+// Fourchette de répétitions lue dans un texte comme « 8 à 12 » : [8, 12], ou null.
+function fourchette(reps) {
+  const m = /^(\d+)\s*(?:à|-)\s*(\d+)$/.exec(String(reps).trim());
+  return m ? [+m[1], +m[2]] : null;
+}
+
+// Charge conseillée d'après la dernière séance (double progression) : {kg, raison} ou null.
+// On monte les répétitions dans la fourchette, puis la charge ; des répétitions ratées ne font jamais monter.
+function chargeConseillee(prevision, avant, pas) {
+  const f = fourchette(prevision.reps);
+  const series = avant ? avant.series.filter((q) => q.kg > 0) : [];
+  if (!f || !series.length) return null;
+  const kg = Math.max(...series.map((q) => q.kg)), p = pas || 1;
+  if (series.some((q) => q.reps < f[0])) return { kg, raison: `Moins de ${f[0]} répétitions sur une série la dernière fois : garde la même charge.` };
+  if (series.length >= prevision.series && series.every((q) => q.kg === kg && q.reps >= f[1])) {
+    const hausse = Math.max(p, Math.round(kg * 0.025 / p) * p);
+    return { kg: Math.round((kg + hausse) * 100) / 100, raison: `${f[1]} répétitions partout la dernière fois : ajoute ${String(hausse).replace('.', ',')} kg.` };
+  }
+  return { kg, raison: `Même charge que la dernière fois : vise ${f[1]} répétitions à chaque série.` };
+}
+
+// Force maximale estimée sur une répétition (formule d'Epley), fiable jusqu'à 15 répétitions environ.
+const unRM = (kg, reps) => (kg > 0 && reps > 0 && reps <= 15 ? kg * (1 + reps / 30) : 0);
+// Meilleure force maximale estimée de chaque jour pour un exercice : {date: kg}.
+function forceParDate(journal, exId) {
+  const r = {};
+  for (const e of journal) for (const q of e.series || []) {
+    if (q.ex !== exId) continue;
+    const v = Math.round(unRM(q.kg, q.reps) * 10) / 10;
+    if (v > (r[e.date] || 0)) r[e.date] = v;
+  }
+  return r;
+}
+// Record de force maximale estimée pour un exercice : {date, kg} ou null.
+function record(journal, exId) {
+  const f = forceParDate(journal, exId);
+  let meilleur = null;
+  for (const d of Object.keys(f).sort()) if (!meilleur || f[d] > meilleur.kg) meilleur = { date: d, kg: f[d] };
+  return meilleur;
+}
+
+// Séance d'un jour en tenant compte des reports {jour d'origine: jour d'arrivée}.
+// Comme prevu(), avec en plus {reporteAu} pour un jour vidé et reportDe sur une séance déplacée.
+function effectif(plan, reports, date) {
+  const r = reports || {};
+  const origine = Object.keys(r).find((k) => r[k] === date);
+  if (origine) { const q = prevu(plan, origine); if (q && q.id) return Object.assign({}, q, { option: false, reportDe: origine }); }
+  const p = prevu(plan, date);
+  if (p && p.id && r[date]) return { reporteAu: r[date] };
+  return p;
+}
+// Premier jour de repos dans les six jours suivants, ou null.
+function prochainJourLibre(plan, reports, date) {
+  for (let i = 1; i <= 6; i++) { const d = iso(jour(date) + i); if (effectif(plan, reports, d) === null) return d; }
+  return null;
+}
+
 // Vérifie un plan avant de l'accepter. Renvoie la liste des problèmes (vide si le plan est utilisable).
 function validerPlan(p) {
   const err = [];
@@ -87,6 +144,7 @@ function validerPlan(p) {
   const mesures = new Set(p.mesures.map((m) => m.id));
   const exos = new Set((p.exercices || []).map((e) => e.id));
   const activites = new Set((p.activites || []).map((a) => a.id));
+  for (const e of p.exercices || []) for (const r of e.remplacements || []) if (!exos.has(r)) err.push(`Exercice ${e.id} : remplacement inconnu ${r}.`);
   for (const o of p.objectifs || []) {
     if (!mesures.has(o.mesure)) err.push(`Objectif sur une mesure inconnue : ${o.mesure}.`);
     if (!Array.isArray(o.jalons) || o.jalons.length < 2) err.push(`L’objectif ${o.mesure} a besoin d’au moins deux jalons.`);
@@ -107,7 +165,7 @@ function validerPlan(p) {
 }
 
 // Données vides, et reprise des données de la première version de l'app.
-function etatVide() { return { v: 2, mesures: {}, journal: [], douleurs: [], tests: [], enCours: null, maj: null }; }
+function etatVide() { return { v: 2, mesures: {}, journal: [], douleurs: [], tests: [], reports: {}, enCours: null, maj: null }; }
 function migrer(ancien) {
   if (ancien && ancien.v === 2) return Object.assign(etatVide(), ancien);
   const e = etatVide();
@@ -122,7 +180,7 @@ function migrer(ancien) {
   return e;
 }
 
-if (typeof module !== 'undefined') module.exports = { jour, iso, interpole, semaineDe, prevu, moyenne7, rythme, conseil, dernierePerf, validerPlan, migrer, etatVide };
+if (typeof module !== 'undefined') module.exports = { jour, iso, interpole, semaineDe, prevu, moyenne7, rythme, conseil, dernierePerf, fourchette, chargeConseillee, unRM, forceParDate, record, effectif, prochainJourLibre, validerPlan, migrer, etatVide };
 
 // ---------- Interface ----------
 if (typeof document !== 'undefined') (async function () {
@@ -156,9 +214,16 @@ if (typeof document !== 'undefined') (async function () {
   try { etat = migrer(JSON.parse(localStorage.getItem(CLE) || 'null')); } catch (e) { /* données illisibles : on repart à vide */ }
   let plan = null;
   try { const p = JSON.parse(localStorage.getItem(CLE_PLAN) || 'null'); if (p && !validerPlan(p).length) plan = p; } catch (e) { /* plan illisible */ }
-  if (!plan) {
-    try { const p = await (await fetch('plan.json', { cache: 'no-store' })).json(); if (!validerPlan(p).length) { plan = p; localStorage.setItem(CLE_PLAN, JSON.stringify(p)); } } catch (e) { /* hors connexion au premier lancement */ }
+  // Prend le plan du site s'il n'y en a pas, ou si c'est une version plus récente du même plan.
+  async function chargerPlan() {
+    try {
+      const p = await (await fetch('plan.json', { cache: 'no-store' })).json();
+      if (validerPlan(p).length || (plan && !(p.nom === plan.nom && (p.version || 0) > (plan.version || 0)))) return false;
+      plan = p; localStorage.setItem(CLE_PLAN, JSON.stringify(p));
+      return true;
+    } catch (e) { return false; /* hors connexion */ }
   }
+  if (!plan) await chargerPlan();
 
   let vue = 'jour', mesureSuivie = null, exoSuivi = null, minuteur = null;
 
@@ -186,6 +251,8 @@ if (typeof document !== 'undefined') (async function () {
   }
 
   const nomMesure = (id) => (plan.mesures.find((m) => m.id === id) || { nom: id, unite: '' });
+  const nomJour = (d) => `${JOURS[jourSemaine(d)].toLowerCase()} ${dateCourte(d)}`;
+  const point = (t) => (t.endsWith('.') ? t : t + '.');
   const nomExo = (id) => (plan.exercices || []).find((e) => e.id === id) || { nom: id };
 
   // ----- Aujourd'hui -----
@@ -212,18 +279,23 @@ if (typeof document !== 'undefined') (async function () {
     const quotidiennes = plan.mesures.filter((m) => m.quotidien);
     if (quotidiennes.length) blocs.push(carte(el('h2', { text: 'Mesures du jour' }), ...quotidiennes.map((m) => formulaireMesure(m))));
 
-    const p = prevu(plan, d), sem = semaineDe(plan, d), fait = etat.journal.filter((e) => e.date === d);
+    const p = effectif(plan, etat.reports, d), sem = semaineDe(plan, d), fait = etat.journal.filter((e) => e.date === d);
     const c = carte(el('p', { class: 'discret', text: JOURS[new Date().getDay()] + (sem ? `, semaine ${sem}` : '') }));
     if (p && p.avant) c.append(el('h2', { text: `Le programme commence le ${dateCourte(plan.debut)}` }));
     else if (p && p.fin) c.append(el('h2', { text: 'Le programme est terminé' }), el('p', { text: 'Demande la suite à Claude, puis importe le nouveau plan dans l’onglet Plus.' }));
     else if (!p) c.append(el('h2', { text: 'Repos' }), el('p', { text: plan.repos || '' }));
+    else if (p.reporteAu) c.append(el('h2', { text: 'Repos' }), el('p', { text: point(`Séance reportée à ${nomJour(p.reporteAu)}`) }),
+      el('button', { class: 'large secondaire', type: 'button', text: 'Annuler le report', onclick: () => { delete etat.reports[d]; enregistrer(); afficher(); } }));
     else c.append(el('h2', { text: p.seance.nom + (p.option ? ' (en option)' : '') }), el('p', { text: p.seance.consigne || '' }),
       el('button', { class: 'large', type: 'button', text: etat.enCours ? 'Reprendre la séance' : 'Commencer la séance', onclick: () => { if (!etat.enCours) demarrer(p.id); aller('seance'); } }));
+    if (p && p.reportDe) c.append(el('p', { class: 'discret', text: point(`Séance reportée de ${nomJour(p.reportDe)}`) }));
+    const libre = p && p.id && !p.reportDe && !fait.length && !etat.enCours ? prochainJourLibre(plan, etat.reports, d) : null;
+    if (libre) c.append(el('button', { class: 'large secondaire', type: 'button', text: `Reporter à ${nomJour(libre)}`, onclick: () => { etat.reports[d] = libre; enregistrer(); message(point(`Séance reportée à ${nomJour(libre)}`)); afficher(); } }));
     if (fait.length) c.append(el('p', { class: 'pastille bien espace', text: `Fait aujourd’hui : ${fait.map((e) => e.nom).join(', ')}` }));
     if (sem) {
       const lundi = jour(d) - ((jourSemaine(d) + 6) % 7);
       let prevues = 0, faites = 0;
-      for (let i = 0; i < 7; i++) { const k = iso(lundi + i), q = prevu(plan, k); if (q && q.id && !q.option) prevues++; faites += etat.journal.filter((e) => e.date === k).length; }
+      for (let i = 0; i < 7; i++) { const k = iso(lundi + i), q = effectif(plan, etat.reports, k); if (q && q.id && !q.option) prevues++; faites += etat.journal.filter((e) => e.date === k).length; }
       c.append(el('p', { class: 'discret espace', text: `Cette semaine : ${faites} séance${faites > 1 ? 's' : ''} faite${faites > 1 ? 's' : ''} sur ${prevues} prévue${prevues > 1 ? 's' : ''}.` }));
     }
     blocs.push(c);
@@ -265,7 +337,7 @@ if (typeof document !== 'undefined') (async function () {
     const c = etat.enCours;
     if (!c || !plan.seances[c.id]) {
       const select = el('select', { id: 'choix-seance' }, ...Object.entries(plan.seances).map(([id, s]) => el('option', { value: id, text: s.nom + (s.type === 'musculation' ? ` (${s.exercices.length} exercices)` : '') })));
-      const p = prevu(plan, auj());
+      const p = effectif(plan, etat.reports, auj());
       if (p && p.id) select.value = p.id;
       return [el('h1', { text: 'Séance' }), carte(el('p', { class: 'discret', text: 'Aucune séance en cours. Choisis celle que tu veux faire.' }),
         el('form', { onsubmit: (e) => { e.preventDefault(); demarrer(select.value); afficher(); } }, champ('Séance', select), el('button', { type: 'submit', text: 'Commencer' })))];
@@ -276,11 +348,13 @@ if (typeof document !== 'undefined') (async function () {
       const sortie = el('p', { class: 'minuteur', role: 'status', text: '' });
       blocs.push(sortie);
       for (const e of s.exercices) {
-        const x = nomExo(e.id), avant = dernierePerf(etat.journal, e.id, null);
+        // L'emplacement garde l'identifiant prévu (e.id) ; l'exercice réellement fait peut être un remplacement.
+        const choix = [e.id].concat(nomExo(e.id).remplacements || []), fait = c.valeurs[`r-${e.id}`] || e.id;
+        const x = nomExo(fait), avant = dernierePerf(etat.journal, fait, null), conseille = chargeConseillee(e, avant, x.pas);
         const lignes = [];
         const nb = Math.max(e.series, +(c.valeurs[`n-${e.id}`] || 0));
         for (let i = 0; i < nb; i++) {
-          const kgDefaut = avant && avant.series[Math.min(i, avant.series.length - 1)].kg;
+          const kgDefaut = conseille ? conseille.kg : avant && avant.series[Math.min(i, avant.series.length - 1)].kg;
           if (c.valeurs[`${e.id}-${i}-kg`] === undefined && kgDefaut) c.valeurs[`${e.id}-${i}-kg`] = String(kgDefaut).replace('.', ',');
           lignes.push(el('div', { class: 'serie' }, el('span', { text: `Série ${i + 1}` }),
             saisie(`${e.id}-${i}-kg`, { inputmode: 'decimal', placeholder: 'kg', 'aria-label': `${x.nom}, série ${i + 1}, charge en kg` }),
@@ -289,8 +363,14 @@ if (typeof document !== 'undefined') (async function () {
         blocs.push(carte(el('h2', { text: x.nom }),
           el('p', { class: 'discret', text: `${e.series} séries de ${e.reps}.` + (x.consigne ? ' ' + x.consigne : '') }),
           el('p', { class: 'discret', text: avant ? `Dernière fois (${dateCourte(avant.date)}) : ${avant.series.map((q) => `${q.kg ? fr(q.kg) + ' kg × ' : ''}${q.reps}`).join(', ')}` : 'Première fois : commence léger.' }),
+          conseille ? el('p', { class: 'pastille bien', text: `Aujourd’hui : ${fr(conseille.kg, 2)} kg. ${conseille.raison}` }) : null,
           ...lignes,
           el('div', { class: 'rangee' },
+            choix.length > 1 ? el('button', { class: 'secondaire', type: 'button', text: 'Remplacer l’exercice', onclick: () => {
+              c.valeurs[`r-${e.id}`] = choix[(choix.indexOf(fait) + 1) % choix.length];
+              for (let i = 0; i < nb; i++) delete c.valeurs[`${e.id}-${i}-kg`];
+              enregistrer(); afficher();
+            } }) : null,
             el('button', { class: 'secondaire', type: 'button', text: 'Ajouter une série', onclick: () => { c.valeurs[`n-${e.id}`] = nb + 1; enregistrer(); afficher(); } }),
             el('button', { class: 'secondaire', type: 'button', text: `Repos ${s.repos || 90} s`, onclick: () => lancerRepos(s.repos || 90, sortie) }))));
       }
@@ -319,7 +399,7 @@ if (typeof document !== 'undefined') (async function () {
         const nb = Math.max(e.series, +(c.valeurs[`n-${e.id}`] || 0));
         for (let i = 0; i < nb; i++) {
           const reps = nombre(c.valeurs[`${e.id}-${i}-reps`], 1, 10000), kg = nombre(c.valeurs[`${e.id}-${i}-kg`], 0, 1000);
-          if (reps !== null) entree.series.push({ ex: e.id, kg: kg || 0, reps });
+          if (reps !== null) entree.series.push({ ex: c.valeurs[`r-${e.id}`] || e.id, kg: kg || 0, reps });
         }
       }
       if (!entree.series.length) { message('Saisis au moins une série avec ses répétitions.', true); return; }
@@ -332,11 +412,15 @@ if (typeof document !== 'undefined') (async function () {
     const effort = nombre(c.valeurs.effort, 1, 10);
     if (effort !== null) entree.effort = effort;
     if (c.valeurs.note) entree.note = String(c.valeurs.note).slice(0, 300);
+    const battus = [...new Set((entree.series || []).map((q) => q.ex))].filter((id) => {
+      const ancien = record(etat.journal, id), nouveau = record([entree], id);
+      return ancien && nouveau && nouveau.kg > ancien.kg;
+    }).map((id) => nomExo(id).nom);
     etat.journal.push(entree);
     etat.journal.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
     etat.enCours = null;
     clearInterval(minuteur);
-    if (enregistrer()) message('Séance enregistrée.');
+    if (enregistrer()) message('Séance enregistrée.' + (battus.length ? ` Nouveau record : ${battus.join(', ')}.` : ''));
     aller('jour');
   }
 
@@ -395,7 +479,11 @@ if (typeof document !== 'undefined') (async function () {
         const s = e.series.filter((q) => q.ex === exoSuivi);
         return el('li', {}, el('span', { text: dateCourte(e.date) }), el('span', { text: s.map((q) => `${q.kg ? fr(q.kg) + ' kg × ' : ''}${q.reps}`).join(', ') }));
       });
-      blocs.push(carte(el('h2', { text: 'Progression par exercice' }), champ('Exercice', sel), el('ul', { class: 'liste' }, ...lignes)));
+      const force = forceParDate(etat.journal, exoSuivi), rec = record(etat.journal, exoSuivi);
+      blocs.push(carte(el('h2', { text: 'Progression par exercice' }), champ('Exercice', sel),
+        rec ? el('p', { text: point(`Force maximale estimée : record de ${fr(rec.kg)} kg le ${dateCourte(rec.date)}`) }) : null,
+        Object.keys(force).length > 1 ? courbe(force, null, false) : null,
+        el('ul', { class: 'liste' }, ...lignes)));
     }
 
     // Journal des séances
@@ -432,7 +520,7 @@ if (typeof document !== 'undefined') (async function () {
         if (enregistrer()) message('Test enregistré.');
         afficher();
       } }, champ(`${t.nom}${t.unite ? ' en ' + t.unite : ''}`, input), el('button', { type: 'submit', text: 'Enregistrer' }),
-      el('p', { class: 'discret plein', text: (der ? `Dernier : ${fr(der.val, 2)} ${t.unite} le ${dateCourte(der.date)}.` : 'Pas encore passé.') + (t.cible !== undefined ? ` Cible : ${t.sens === 'bas' ? 'moins de ' : ''}${fr(t.cible, 2)} ${t.unite}` : '') }));
+      el('p', { class: 'discret plein', text: (der ? point(`Dernier : ${fr(der.val, 2)} ${t.unite} le ${dateCourte(der.date)}`) : 'Pas encore passé.') + (t.cible !== undefined ? ` Cible : ${t.sens === 'bas' ? 'moins de ' : ''}${fr(t.cible, 2)} ${t.unite}` : '') }));
     })));
     return blocs;
   }
@@ -472,5 +560,6 @@ if (typeof document !== 'undefined') (async function () {
   }
 
   afficher();
+  chargerPlan().then((nouveau) => { if (nouveau && !etat.enCours) afficher(); });
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 })();
