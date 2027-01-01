@@ -125,7 +125,7 @@ function effectif(plan, reports, date) {
   if (p && p.id && r[date]) return { reporteAu: r[date] };
   return p;
 }
-// Premier jour de repos, ou sans autre séance qu'une option, dans les six jours suivants ; sinon null.nts, ou null.
+// Premier jour de repos, ou sans autre séance qu'une option, dans les six jours suivants ; sinon null.
 function prochainJourLibre(plan, reports, date) {
   for (let i = 1; i <= 6; i++) { const d = iso(jour(date) + i); const q = effectif(plan, reports, d); if (q === null || q.option) return d; }
   return null;
