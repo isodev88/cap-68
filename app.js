@@ -125,10 +125,16 @@ function effectif(plan, reports, date) {
   if (p && p.id && r[date]) return { reporteAu: r[date] };
   return p;
 }
-// Premier jour de repos dans les six jours suivants, ou null.
+// Premier jour de repos, ou sans autre séance qu'une option, dans les six jours suivants ; sinon null.nts, ou null.
 function prochainJourLibre(plan, reports, date) {
-  for (let i = 1; i <= 6; i++) { const d = iso(jour(date) + i); if (effectif(plan, reports, d) === null) return d; }
+  for (let i = 1; i <= 6; i++) { const d = iso(jour(date) + i); const q = effectif(plan, reports, d); if (q === null || q.option) return d; }
   return null;
+}
+
+// Avancement d'une figure {etapes: [...]} d'après le nombre d'étapes déjà validées.
+function etatFigure(figure, faites) {
+  const total = figure.etapes.length, n = Math.min(Math.max(faites || 0, 0), total);
+  return { faites: n, total, courante: n < total ? figure.etapes[n] : null };
 }
 
 // Recherche dans une bibliothèque d'exercices [{nom, alias, muscles}] : tous les mots doivent se trouver
@@ -166,8 +172,12 @@ function validerPlan(p) {
   for (const [id, s] of Object.entries(p.seances)) {
     if (s.type === 'musculation') for (const e of s.exercices || []) { if (!exos.has(e.id)) err.push(`Séance ${id} : exercice inconnu ${e.id}.`); }
     else if (s.type === 'activite') { if (!activites.has(s.activite)) err.push(`Séance ${id} : activité inconnue ${s.activite}.`); }
+    else if (s.type === 'routine') { if (!Array.isArray(s.elements) || !s.elements.length) err.push(`Séance ${id} : il manque les éléments.`); }
     else err.push(`Séance ${id} : type inconnu.`);
   }
+  const figures = new Set((p.figures || []).map((f) => f.id));
+  for (const f of p.figures || []) if (!Array.isArray(f.etapes) || !f.etapes.length) err.push(`Figure ${f.id} : il manque les étapes.`);
+  for (const id of p.figures_actives || []) if (!figures.has(id)) err.push(`Figure suivie inconnue : ${id}.`);
   for (const b of p.programme) {
     if (!Array.isArray(b.semaines) || b.semaines.length !== 2) { err.push('Un bloc du programme n’a pas ses semaines.'); continue; }
     for (const v of Object.values(b.jours || {})) {
@@ -179,7 +189,7 @@ function validerPlan(p) {
 }
 
 // Données vides, et reprise des données de la première version de l'app.
-function etatVide() { return { v: 2, mesures: {}, journal: [], douleurs: [], tests: [], reports: {}, noms: {}, enCours: null, maj: null }; }
+function etatVide() { return { v: 2, mesures: {}, journal: [], douleurs: [], tests: [], reports: {}, noms: {}, figures: {}, figuresActives: null, enCours: null, maj: null }; }
 function migrer(ancien) {
   if (ancien && ancien.v === 2) return Object.assign(etatVide(), ancien);
   const e = etatVide();
@@ -194,7 +204,7 @@ function migrer(ancien) {
   return e;
 }
 
-if (typeof module !== 'undefined') module.exports = { jour, iso, interpole, semaineDe, prevu, moyenne7, rythme, conseil, dernierePerf, fourchette, chargeConseillee, unRM, forceParDate, record, effectif, prochainJourLibre, chercher, validerPlan, migrer, etatVide };
+if (typeof module !== 'undefined') module.exports = { jour, iso, interpole, semaineDe, prevu, moyenne7, rythme, conseil, dernierePerf, fourchette, chargeConseillee, unRM, forceParDate, record, effectif, prochainJourLibre, chercher, etatFigure, validerPlan, migrer, etatVide };
 
 // ---------- Interface ----------
 if (typeof document !== 'undefined') (async function () {
@@ -282,7 +292,7 @@ if (typeof document !== 'undefined') (async function () {
     const v = $('vue');
     v.textContent = '';
     if (!plan) { v.append(el('h1', { text: document.title }), carte(el('p', { text: 'Aucun plan n’est chargé. Connecte-toi à Internet et rouvre l’app, ou importe un plan dans l’onglet Plus.' }))); if (vue === 'plus') v.append(...vuePlus()); return; }
-    v.append(...({ jour: vueJour, seance: vueSeance, suivi: vueSuivi, plus: vuePlus, biblio: vueBiblio })[vue]());
+    v.append(...({ jour: vueJour, seance: vueSeance, suivi: vueSuivi, plus: vuePlus, biblio: vueBiblio, figures: vueFigures })[vue]());
   }
 
   const nomMesure = (id) => (plan.mesures.find((m) => m.id === id) || { nom: id, unite: '' });
@@ -326,7 +336,7 @@ if (typeof document !== 'undefined') (async function () {
     else c.append(el('h2', { text: p.seance.nom + (p.option ? ' (en option)' : '') }), el('p', { text: p.seance.consigne || '' }),
       el('button', { class: 'large', type: 'button', text: etat.enCours ? 'Reprendre la séance' : 'Commencer la séance', onclick: () => { if (!etat.enCours) demarrer(p.id); aller('seance'); } }));
     if (p && p.reportDe) c.append(el('p', { class: 'discret', text: point(`Séance reportée de ${nomJour(p.reportDe)}`) }));
-    const libre = p && p.id && !p.reportDe && !fait.length && !etat.enCours ? prochainJourLibre(plan, etat.reports, d) : null;
+    const libre = p && p.id && !p.option && !p.reportDe && !fait.length && !etat.enCours ? prochainJourLibre(plan, etat.reports, d) : null;
     if (libre) c.append(el('button', { class: 'large secondaire', type: 'button', text: `Reporter à ${nomJour(libre)}`, onclick: () => { etat.reports[d] = libre; enregistrer(); message(point(`Séance reportée à ${nomJour(libre)}`)); afficher(); } }));
     if (fait.length) c.append(el('p', { class: 'pastille bien espace', text: `Fait aujourd’hui : ${fait.map((e) => e.nom).join(', ')}` }));
     if (sem) {
@@ -414,7 +424,9 @@ if (typeof document !== 'undefined') (async function () {
       blocs.push(el('button', { class: 'large secondaire', type: 'button', text: 'Ajouter un exercice de la bibliothèque', onclick: () => { fiche = null; aller('biblio'); } }));
     } else {
       const a = (plan.activites || []).find((q) => q.id === s.activite);
-      blocs.push(carte(el('h2', { text: a.nom }), el('div', { class: 'grille' }, ...a.champs.map((f) => champ(`${f.nom}${f.unite ? ' en ' + f.unite : ''}`, saisie('f-' + f.id, { inputmode: 'decimal' }))))));
+      blocs.push(s.type === 'routine' ? carte(...s.elements.map((e, i) => el('label', { class: 'coche' },
+        el('input', { type: 'checkbox', id: `c-e-${i}`, checked: !!c.valeurs[`e-${i}`], onchange: (ev) => { c.valeurs[`e-${i}`] = ev.target.checked; enregistrer(); } }),
+        el('span', {}, el('strong', { text: e.nom }), e.dose ? ` ${e.dose}` : '')))) : carte(el('h2', { text: a.nom }), el('div', { class: 'grille' }, ...a.champs.map((f) => champ(`${f.nom}${f.unite ? ' en ' + f.unite : ''}`, saisie('f-' + f.id, { inputmode: 'decimal' }))))));
     }
     blocs.push(carte(el('h2', { text: 'Bilan' }),
       el('div', { class: 'grille' },
@@ -442,10 +454,15 @@ if (typeof document !== 'undefined') (async function () {
       }
       if (!entree.series.length) { message('Saisis au moins une série avec ses répétitions.', true); return; }
     } else {
+      if (s.type === 'routine') {
+        entree.total = s.elements.length;
+        entree.faits = s.elements.filter((e, i) => c.valeurs[`e-${i}`]).length;
+        if (!entree.faits) { message('Coche au moins un élément.', true); return; }
+      }
       entree.activite = s.activite;
       entree.champs = {};
       for (const f of (plan.activites.find((q) => q.id === s.activite) || { champs: [] }).champs) { const v = nombre(c.valeurs['f-' + f.id], 0, 1000000); if (v !== null) entree.champs[f.id] = v; }
-      if (!Object.keys(entree.champs).length) { message('Saisis au moins une valeur, par exemple la durée.', true); return; }
+      if (s.type !== 'routine' && !Object.keys(entree.champs).length) { message('Saisis au moins une valeur, par exemple la durée.', true); return; }
     }
     const effort = nombre(c.valeurs.effort, 1, 10);
     if (effort !== null) entree.effort = effort;
@@ -507,6 +524,10 @@ if (typeof document !== 'undefined') (async function () {
       formulaireMesure(m),
       el('ul', { class: 'liste' }, ...dernieres.map((d) => el('li', {}, el('span', { text: dateCourte(d) }), el('span', { text: `${fr(valeurs[d])} ${m.unite}` }))))));
 
+    // Figures suivies
+    if ((plan.figures || []).length) blocs.push(...figuresSuivies().map((id) => carteFigure(plan.figures.find((f) => f.id === id))),
+      el('button', { class: 'large secondaire', type: 'button', text: 'Toutes les figures', onclick: () => aller('figures') }));
+
     // Progression par exercice
     const faits = [...new Set(etat.journal.flatMap((e) => (e.series || []).map((s) => s.ex)))];
     if (faits.length) {
@@ -527,7 +548,7 @@ if (typeof document !== 'undefined') (async function () {
     // Journal des séances
     const recentes = etat.journal.slice(-8).reverse();
     blocs.push(carte(el('h2', { text: 'Dernières séances' }), recentes.length ? el('ul', { class: 'liste' }, ...recentes.map((e) => {
-      const detail = e.champs ? Object.entries(e.champs).map(([k, v]) => { const a = (plan.activites || []).find((q) => q.id === e.activite); const f = a && a.champs.find((q) => q.id === k); return `${fr(v)} ${f ? f.unite : ''}`.trim(); }).join(', ') : e.series ? `${e.series.length} séries` : '';
+      const detail = e.total ? `${e.faits}/${e.total} faits` : e.champs ? Object.entries(e.champs).map(([k, v]) => { const a = (plan.activites || []).find((q) => q.id === e.activite); const f = a && a.champs.find((q) => q.id === k); return `${fr(v)} ${f ? f.unite : ''}`.trim(); }).join(', ') : e.series ? `${e.series.length} séries` : '';
       return el('li', {}, el('span', { text: `${dateCourte(e.date)} · ${e.nom}` }), el('span', { text: detail + (e.effort ? ` · effort ${e.effort}` : '') }));
     })) : el('p', { class: 'discret', text: 'Aucune séance enregistrée.' })));
 
@@ -560,6 +581,38 @@ if (typeof document !== 'undefined') (async function () {
       } }, champ(`${t.nom}${t.unite ? ' en ' + t.unite : ''}`, input), el('button', { type: 'submit', text: 'Enregistrer' }),
       el('p', { class: 'discret plein', text: (der ? point(`Dernier : ${fr(der.val, 2)} ${t.unite} le ${dateCourte(der.date)}`) : 'Pas encore passé.') + (t.cible !== undefined ? ` Cible : ${t.sens === 'bas' ? 'moins de ' : ''}${fr(t.cible, 2)} ${t.unite}` : '') }));
     })));
+    return blocs;
+  }
+
+  // ----- Figures : des objectifs atteints étape par étape -----
+  const figuresSuivies = () => (etat.figuresActives || plan.figures_actives || []).filter((id) => (plan.figures || []).some((f) => f.id === id));
+  function carteFigure(f) {
+    const a = etatFigure(f, (etat.figures[f.id] || {}).etape);
+    return carte(el('h2', { text: f.nom }),
+      el('p', { class: 'discret', text: a.courante ? `Étape ${a.faites + 1} sur ${a.total}` : `Figure acquise : ${a.total} étapes validées.` }),
+      a.courante ? el('p', {}, el('strong', { text: a.courante.nom })) : null,
+      a.courante ? el('p', { text: `Pour valider : ${a.courante.critere}` }) : null,
+      f.attente ? el('p', { class: 'pastille retard', text: f.attente }) : null,
+      a.courante ? el('button', { class: 'large secondaire', type: 'button', text: 'Étape validée', onclick: (ev) => {
+        if (!ev.target.dataset.sur) { ev.target.dataset.sur = '1'; ev.target.textContent = 'Appuie encore pour confirmer'; return; }
+        const s = etat.figures[f.id] = etat.figures[f.id] || { etape: 0, dates: [] };
+        s.etape = a.faites + 1; s.dates.push(auj()); enregistrer(); message(`Étape validée : ${a.courante.nom}.`); afficher();
+      } }) : null);
+  }
+  function vueFigures() {
+    const suivies = figuresSuivies(), blocs = [el('h1', { text: 'Figures' }), el('p', { class: 'discret', text: 'Suis une ou deux figures à la fois. Les autres attendent ici.' })];
+    for (const famille of [...new Set(plan.figures.map((f) => f.famille || 'Autres'))]) {
+      blocs.push(carte(el('h2', { text: famille }), ...plan.figures.filter((f) => (f.famille || 'Autres') === famille).map((f) => {
+        const a = etatFigure(f, (etat.figures[f.id] || {}).etape), suivie = suivies.includes(f.id);
+        return el('details', {}, el('summary', { text: `${f.nom} · ${a.faites}/${a.total}${suivie ? ' · suivie' : ''}` }),
+          f.attente ? el('p', { class: 'discret', text: f.attente }) : null,
+          el('ol', { class: 'etapes' }, ...f.etapes.map((e, i) => el('li', { text: `${i < a.faites ? '✓ ' : ''}${e.nom} : ${e.critere}` }))),
+          el('div', { class: 'rangee' },
+            el('button', { class: 'secondaire', type: 'button', text: suivie ? 'Ne plus suivre' : 'Suivre cette figure', onclick: () => { etat.figuresActives = suivie ? suivies.filter((id) => id !== f.id) : suivies.concat(f.id); enregistrer(); afficher(); } }),
+            a.faites ? el('button', { class: 'secondaire', type: 'button', text: 'Annuler la dernière étape', onclick: () => { etat.figures[f.id].etape = a.faites - 1; enregistrer(); afficher(); } }) : null));
+      })));
+    }
+    blocs.push(el('button', { class: 'large secondaire', type: 'button', text: 'Retour au suivi', onclick: () => aller('suivi') }));
     return blocs;
   }
 
