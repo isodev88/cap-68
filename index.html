@@ -70,6 +70,11 @@ svg { width: 100%; height: auto; display: block; }
 .liste li:last-child { border-bottom: 0; }
 .liste li span:first-child { color: var(--discret); }
 .liste li span:last-child { text-align: right; }
+.coche { flex-direction: row; align-items: center; gap: 10px; font-size: 1rem; color: var(--texte); }
+.coche input { width: 22px; height: 22px; flex: none; }
+details { border-top: 1px solid var(--trait); padding: 10px 0; }
+details > * + * { margin-top: 8px; }
+summary { cursor: pointer; font-weight: 600; }
 .resultats { display: flex; flex-direction: column; gap: 8px; }
 .resultat { text-align: left; display: flex; flex-direction: column; gap: 2px; font-weight: 400; color: var(--texte); border-color: var(--trait); }
 .etapes { margin: 0; padding-left: 1.3em; display: flex; flex-direction: column; gap: 6px; }
