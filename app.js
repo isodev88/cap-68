@@ -624,21 +624,95 @@ if (typeof document !== 'undefined') (async function () {
       zone ? un('Zone visée', 'rect', { x: 0.5, y: 0.5, width: 31, height: 15, fill: 'var(--reussi-doux)', stroke: 'var(--reussi)' }) : null);
   }
 
+  // ----- Dictée et calcul par le script Google de la personne -----
+  // L'adresse et le code restent à part : ils ne partent pas avec les données copiées ou sauvegardées.
+  const CLE_SCRIPT = 'suivi2027:script';
+  const branche = () => { try { const s = JSON.parse(localStorage.getItem(CLE_SCRIPT)); return s && s.url && s.code ? s : null; } catch (e) { return null; } };
+  let micro = null, ecoute = '', brouillon = '';
+  const enCalcul = new Set();
+  async function demander(demande) {
+    const s = branche();
+    const o = await (await fetch(s.url, { method: 'POST', body: JSON.stringify(Object.assign({ code: s.code }, demande)), signal: AbortSignal.timeout(60000) })).json();
+    if (o.erreur) throw new Error(o.erreur);
+    return o;
+  }
+  const motifEchec = (e) => (e.name === 'Error' ? e.message : 'Pas de réponse du script. Vérifie ta connexion et son adresse.');
+  const enBase64 = (blob) => new Promise((ok, ko) => { const l = new FileReader(); l.onload = () => ok(String(l.result).split(',')[1] || ''); l.onerror = ko; l.readAsDataURL(blob); });
+  async function basculerMicro() {
+    if (micro) { micro.stop(); return; }
+    if (ecoute) return;
+    ecoute = 'Ouverture du micro…';
+    let flux, m;
+    try { flux = await navigator.mediaDevices.getUserMedia({ audio: true }); m = new MediaRecorder(flux); } catch (e) {
+      if (flux) flux.getTracks().forEach((t) => t.stop());
+      ecoute = ''; message('Le micro est refusé. Autorise-le pour Cap 68.', 'alerte'); return;
+    }
+    const morceaux = [], fin = setTimeout(() => { if (m.state === 'recording') m.stop(); }, 120000);
+    m.ondataavailable = (e) => morceaux.push(e.data);
+    m.onstop = async () => {
+      clearTimeout(fin); flux.getTracks().forEach((t) => t.stop());
+      micro = null; ecoute = 'Transcription…'; afficher();
+      let echec = '';
+      try {
+        const o = await demander({ action: 'transcrire', audio: await enBase64(new Blob(morceaux)), type: m.mimeType });
+        brouillon = [brouillon.trim(), o.texte].filter(Boolean).join(' ');
+      } catch (e) { echec = motifEchec(e); }
+      ecoute = ''; afficher();
+      if (echec) message(echec, 'alerte');
+    };
+    m.start(); micro = m; ecoute = ''; afficher();
+  }
+  async function chiffrerAuto(id) {
+    const r = trouverRepas(id);
+    if (!r || enCalcul.has(id)) return;
+    enCalcul.add(id); afficher();
+    let x;
+    try { x = lireRepas(JSON.stringify(await demander({ action: 'chiffrer', id, texte: r.texte }))); } catch (e) { x = { erreur: motifEchec(e) }; }
+    enCalcul.delete(id);
+    const cible = trouverRepas(id);
+    if (x.erreur || !cible) { afficher(); if (x.erreur) message(x.erreur, 'alerte'); return; }
+    cible.lignes = x.lignes; enregistrer();
+    if (ici().vue === 'repasEnvoi' && ici().p.id === id) remplacer('repasDetail', { id }); else afficher();
+    message('Repas chiffré');
+  }
+  function ecranDictee() {
+    const s = branche(), url = saisieTexte('Adresse du script', 'https://script.google.com/macros/s/…/exec', s ? s.url : '', null, true);
+    const code = saisieTexte('Code', 'Le même que dans le script', s ? s.code : '');
+    code.saisie.type = 'password';
+    return { titre: 'Dictée et calcul', contenu: [
+      bloc(titre(s ? 'Branché' : 'Pas encore branché'), corps('Ton script Google transcrit ta voix et calcule tes repas. Ta voix et tes repas passent par Google et Groq.'), url, code,
+        bouton('Enregistrer', '', 'coche', () => {
+          const u = url.saisie.value.trim(), c = code.saisie.value.trim();
+          if (!/^https:\/\/script\.google\.com\/[\w./-]+\/exec$/.test(u)) { message('L’adresse doit commencer par https://script.google.com et finir par /exec.', 'alerte'); return; }
+          if (!c) { message('Saisis le code du script.', 'alerte'); return; }
+          localStorage.setItem(CLE_SCRIPT, JSON.stringify({ url: u, code: c }));
+          message('Script branché'); revenir();
+        })),
+      s ? danger('Débrancher le script', 'Oui, débrancher', () => { localStorage.removeItem(CLE_SCRIPT); message('Script débranché'); revenir(); }) : null,
+    ] };
+  }
+
   // ----- Repas -----
   const totalLignes = (r, cle_) => (r.lignes || []).reduce((s, l) => s + (l[cle_] || 0), 0);
   const trouverRepas = (id) => etat.repas.find((r) => r.id === id);
   function ecranRepas({ date }) {
     const d = date || auj(), t = totalRepas(etat.repas, d), c = plan.nutrition || {}, duJour = etat.repas.filter((r) => r.date === d).reverse();
-    const texte = saisieTexte('Ce que tu as mangé', 'Une demi-baguette, 100 g de jambon…', '', null, true);
+    const texte = saisieTexte('Ce que tu as mangé', 'Une demi-baguette, 100 g de jambon…', brouillon, (v) => { brouillon = v; }, true);
+    const s = branche();
+    const dicter = s ? bouton(micro ? 'Arrêter la dictée' : ecoute || 'Dicter', 'second', 'micro', basculerMicro) : null;
+    if (dicter && ecoute) dicter.disabled = true;
     const ligneTotal = (nom, v, cible, u) => (cible ? progression(nom, `${fr(v, 0)} sur ${unite(cible, u, 0)}`, v / cible, 'neutre') : entre(val(nom), val(unite(v, u, 0))));
     return { titre: d === auj() ? 'Repas' : maj(nomJour(d)), contenu: [
       duJour.length || c.kcal ? bloc(ligneTotal('Calories', t.kcal, c.kcal, 'kcal'), ligneTotal('Protéines', t.proteines, c.proteines, 'g')) : null,
-      bloc(texte, note('Le micro du clavier permet de dicter.'), bouton('Noter ce repas', '', 'ajouter', () => {
+      bloc(texte, s ? null : note('Le micro du clavier permet de dicter.'), dicter, bouton('Noter ce repas', '', 'ajouter', () => {
         const x = texte.saisie.value.trim();
         if (!x) { message('Décris ton repas d’abord.', 'alerte'); return; }
-        agir('Repas noté', () => { etat.repas.push({ id: 'r' + Date.now().toString(36), date: d, texte: x.slice(0, 1000), lignes: null }); });
+        const id = 'r' + Date.now().toString(36);
+        brouillon = '';
+        agir('Repas noté', () => { etat.repas.push({ id, date: d, texte: x.slice(0, 1000), lignes: null }); });
+        if (branche()) chiffrerAuto(id);
       })),
-      duJour.length ? bloc(liste(...duJour.map((r) => ligne('', r.texte.length > 60 ? r.texte.slice(0, 57).trim() + '…' : r.texte, r.lignes ? `${unite(totalLignes(r, 'proteines'), 'g', 0)} de protéines` : '', () => aller(r.lignes ? 'repasDetail' : 'repasEnvoi', { id: r.id }), r.lignes ? val(unite(totalLignes(r, 'kcal'), 'kcal', 0)) : mot('attention', 'À chiffrer', 'attention'))))) : null,
+      duJour.length ? bloc(liste(...duJour.map((r) => ligne('', r.texte.length > 60 ? r.texte.slice(0, 57).trim() + '…' : r.texte, r.lignes ? `${unite(totalLignes(r, 'proteines'), 'g', 0)} de protéines` : '', () => aller(r.lignes ? 'repasDetail' : 'repasEnvoi', { id: r.id }), r.lignes ? val(unite(totalLignes(r, 'kcal'), 'kcal', 0)) : mot('attention', enCalcul.has(r.id) ? 'Calcul…' : 'À chiffrer', 'attention'))))) : null,
       d === auj() ? bouton('Voir les 7 derniers jours', 'discret', null, () => aller('repasSemaine')) : null,
     ] };
   }
@@ -650,6 +724,7 @@ if (typeof document !== 'undefined') (async function () {
     const reponse = saisieTexte('Réponse de Claude', 'Colle la ligne reçue', '', null, true);
     return { titre: 'Chiffrer le repas', contenu: [
       bloc(corps(r.texte)),
+      branche() ? bloc(bouton(enCalcul.has(id) ? 'Calcul en cours…' : 'Calculer avec mon script', '', 'coche', () => chiffrerAuto(id))) : null,
       bloc(el('p', { class: 'libelle', text: '1. Envoie le repas à Claude' }), bouton('Envoyer à Claude', '', 'lienexterne', async () => {
         const m = messageRepas(r);
         try { if (navigator.share) await navigator.share({ text: m }); else { await navigator.clipboard.writeText(m); message('Demande copiée. Colle-la dans Claude.'); } }
@@ -1094,6 +1169,7 @@ if (typeof document !== 'undefined') (async function () {
       bloc(titre('Mes données'), liste(
         ligne('lienexterne', 'Envoyer à Claude', 'Copie tes données pour les coller', () => aller('donnees')),
         ligne('info', 'Sauvegarder ou restaurer', etat.sauvegarde ? `Dernière sauvegarde ${ilYA(etat.sauvegarde)}` : 'Aucune sauvegarde pour l’instant', () => aller('sauvegarde')))),
+      bloc(titre('Repas'), liste(ligne('micro', 'Dictée et calcul', branche() ? 'Branché à ton script Google' : 'Pas encore branché', () => aller('dictee')))),
       note('Cap 68, version 3')] };
   }
   function ecranPlan() {
@@ -1139,7 +1215,7 @@ if (typeof document !== 'undefined') (async function () {
   }
 
   const ECRANS = { jour: ecranJour, semaine: ecranSemaine, seances: ecranSeances, noter: ecranNoter, mesures: ecranMesures, mesure: ecranMesure,
-    repas: ecranRepas, repasEnvoi: ecranRepasEnvoi, repasDetail: ecranRepasDetail, repasLigne: ecranRepasLigne, repasSemaine: ecranRepasSemaine,
+    repas: ecranRepas, repasEnvoi: ecranRepasEnvoi, repasDetail: ecranRepasDetail, repasLigne: ecranRepasLigne, repasSemaine: ecranRepasSemaine, dictee: ecranDictee,
     apercu: ecranApercu, serie: ecranSerie, remplacer: ecranRemplacer, consigne: ecranConsigne, faire: ecranFaire, bilan: ecranBilan,
     exercices: ecranExercices, muscles: ecranMuscles, fiche: ecranFiche,
     progres: ecranProgres, force: ecranForce, forceChoix: ecranForceChoix, douleur: ecranDouleur, zones: ecranZones, tests: ecranTests, test: ecranTest, journal: ecranJournal,
