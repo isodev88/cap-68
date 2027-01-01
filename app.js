@@ -260,7 +260,7 @@ if (typeof document !== 'undefined') (async function () {
       try { localStorage.setItem(CLE_BIBLIO, JSON.stringify(biblio)); } catch (e) { /* pas assez de place : on rechargera la prochaine fois */ }
     } catch (e) { biblioEtat = 'erreur'; }
     if (vue === 'biblio') afficher();
-  } = null;
+  }
 
   function enregistrer() {
     etat.maj = new Date().toISOString();
