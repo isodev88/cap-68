@@ -131,6 +131,20 @@ function prochainJourLibre(plan, reports, date) {
   return null;
 }
 
+// Recherche dans une bibliothèque d'exercices [{nom, alias, muscles}] : tous les mots doivent se trouver
+// dans le nom ou un autre nom, sans tenir compte des accents ni des majuscules. Filtre optionnel par muscle.
+const sansAccent = (t) => String(t).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+function chercher(biblio, texte, muscle, max) {
+  const mots = sansAccent(texte || '').split(/\s+/).filter(Boolean), trouves = [];
+  for (const e of biblio) {
+    if (muscle && !(e.muscles || []).includes(muscle)) continue;
+    const ou = sansAccent([e.nom].concat(e.alias || []).join(' '));
+    if (mots.every((m) => ou.includes(m))) trouves.push(e);
+    if (trouves.length >= (max || 40)) break;
+  }
+  return trouves;
+}
+
 // Vérifie un plan avant de l'accepter. Renvoie la liste des problèmes (vide si le plan est utilisable).
 function validerPlan(p) {
   const err = [];
@@ -165,7 +179,7 @@ function validerPlan(p) {
 }
 
 // Données vides, et reprise des données de la première version de l'app.
-function etatVide() { return { v: 2, mesures: {}, journal: [], douleurs: [], tests: [], reports: {}, enCours: null, maj: null }; }
+function etatVide() { return { v: 2, mesures: {}, journal: [], douleurs: [], tests: [], reports: {}, noms: {}, enCours: null, maj: null }; }
 function migrer(ancien) {
   if (ancien && ancien.v === 2) return Object.assign(etatVide(), ancien);
   const e = etatVide();
@@ -180,7 +194,7 @@ function migrer(ancien) {
   return e;
 }
 
-if (typeof module !== 'undefined') module.exports = { jour, iso, interpole, semaineDe, prevu, moyenne7, rythme, conseil, dernierePerf, fourchette, chargeConseillee, unRM, forceParDate, record, effectif, prochainJourLibre, validerPlan, migrer, etatVide };
+if (typeof module !== 'undefined') module.exports = { jour, iso, interpole, semaineDe, prevu, moyenne7, rythme, conseil, dernierePerf, fourchette, chargeConseillee, unRM, forceParDate, record, effectif, prochainJourLibre, chercher, validerPlan, migrer, etatVide };
 
 // ---------- Interface ----------
 if (typeof document !== 'undefined') (async function () {
@@ -227,6 +241,27 @@ if (typeof document !== 'undefined') (async function () {
 
   let vue = 'jour', mesureSuivie = null, exoSuivi = null, minuteur = null;
 
+  // Bibliothèque d'exercices : des fiches libres chargées depuis leur source, puis gardées sur le téléphone.
+  const CLE_BIBLIO = 'suivi2027:biblio';
+  const BIBLIO = { base: 'https://raw.githubusercontent.com/hasaneyldrm/exercises-dataset/main/data/', lien: 'https://github.com/hasaneyldrm/exercises-dataset',
+    credit: 'Fiches d’exercices © MoveKit (movekit.com), licence CC BY 4.0. Contenu réduit et remis en forme.' };
+  let biblio = null, biblioEtat = '', recherche = '', muscleChoisi = '', fiche = null;
+  async function chargerBiblio() {
+    biblioEtat = 'charge';
+    try {
+      const [liste, fr] = await Promise.all(['exercises.json', 'i18n/fr.json'].map(async (f) => (await fetch(BIBLIO.base + f)).json()));
+      const liste2 = (t) => (Array.isArray(t) ? t : []);
+      biblio = liste.map((e) => {
+        const t = fr.exercises[e.slug] || {};
+        return { id: e.slug, nom: t.name || e.name, alias: liste2(t.aliases), desc: t.description || '', etapes: liste2(t.instructions),
+          muscles: liste2(e.primaryMuscles).map((m) => fr.muscles[m] || m), materiel: liste2(e.equipment).map((m) => fr.equipment[m] || m), url: e.url };
+      }).sort((a, b) => a.nom.localeCompare(b.nom, 'fr'));
+      biblioEtat = '';
+      try { localStorage.setItem(CLE_BIBLIO, JSON.stringify(biblio)); } catch (e) { /* pas assez de place : on rechargera la prochaine fois */ }
+    } catch (e) { biblioEtat = 'erreur'; }
+    if (vue === 'biblio') afficher();
+  } = null;
+
   function enregistrer() {
     etat.maj = new Date().toISOString();
     try { localStorage.setItem(CLE, JSON.stringify(etat)); return true; } catch (e) { message('L’enregistrement sur le téléphone a échoué.', true); return false; }
@@ -247,13 +282,15 @@ if (typeof document !== 'undefined') (async function () {
     const v = $('vue');
     v.textContent = '';
     if (!plan) { v.append(el('h1', { text: document.title }), carte(el('p', { text: 'Aucun plan n’est chargé. Connecte-toi à Internet et rouvre l’app, ou importe un plan dans l’onglet Plus.' }))); if (vue === 'plus') v.append(...vuePlus()); return; }
-    v.append(...({ jour: vueJour, seance: vueSeance, suivi: vueSuivi, plus: vuePlus })[vue]());
+    v.append(...({ jour: vueJour, seance: vueSeance, suivi: vueSuivi, plus: vuePlus, biblio: vueBiblio })[vue]());
   }
 
   const nomMesure = (id) => (plan.mesures.find((m) => m.id === id) || { nom: id, unite: '' });
   const nomJour = (d) => `${JOURS[jourSemaine(d)].toLowerCase()} ${dateCourte(d)}`;
   const point = (t) => (t.endsWith('.') ? t : t + '.');
-  const nomExo = (id) => (plan.exercices || []).find((e) => e.id === id) || { nom: id };
+  const nomExo = (id) => (plan.exercices || []).find((e) => e.id === id) || { nom: etat.noms[id] || id };
+  // Exercices d'une séance de musculation : ceux du plan, puis ceux ajoutés depuis la bibliothèque.
+  const emplacements = (c, s) => s.exercices.concat((c.valeurs.ajouts || []).map((id) => ({ id, series: 3, reps: '8 à 12' })));
 
   // ----- Aujourd'hui -----
   function vueJour() {
@@ -347,7 +384,7 @@ if (typeof document !== 'undefined') (async function () {
     if (s.type === 'musculation') {
       const sortie = el('p', { class: 'minuteur', role: 'status', text: '' });
       blocs.push(sortie);
-      for (const e of s.exercices) {
+      for (const e of emplacements(c, s)) {
         // L'emplacement garde l'identifiant prévu (e.id) ; l'exercice réellement fait peut être un remplacement.
         const choix = [e.id].concat(nomExo(e.id).remplacements || []), fait = c.valeurs[`r-${e.id}`] || e.id;
         const x = nomExo(fait), avant = dernierePerf(etat.journal, fait, null), conseille = chargeConseillee(e, avant, x.pas);
@@ -374,6 +411,7 @@ if (typeof document !== 'undefined') (async function () {
             el('button', { class: 'secondaire', type: 'button', text: 'Ajouter une série', onclick: () => { c.valeurs[`n-${e.id}`] = nb + 1; enregistrer(); afficher(); } }),
             el('button', { class: 'secondaire', type: 'button', text: `Repos ${s.repos || 90} s`, onclick: () => lancerRepos(s.repos || 90, sortie) }))));
       }
+      blocs.push(el('button', { class: 'large secondaire', type: 'button', text: 'Ajouter un exercice de la bibliothèque', onclick: () => { fiche = null; aller('biblio'); } }));
     } else {
       const a = (plan.activites || []).find((q) => q.id === s.activite);
       blocs.push(carte(el('h2', { text: a.nom }), el('div', { class: 'grille' }, ...a.champs.map((f) => champ(`${f.nom}${f.unite ? ' en ' + f.unite : ''}`, saisie('f-' + f.id, { inputmode: 'decimal' }))))));
@@ -395,7 +433,7 @@ if (typeof document !== 'undefined') (async function () {
     const entree = { date: c.date, seance: c.id, nom: s.nom, type: s.type };
     if (s.type === 'musculation') {
       entree.series = [];
-      for (const e of s.exercices) {
+      for (const e of emplacements(c, s)) {
         const nb = Math.max(e.series, +(c.valeurs[`n-${e.id}`] || 0));
         for (let i = 0; i < nb; i++) {
           const reps = nombre(c.valeurs[`${e.id}-${i}-reps`], 1, 10000), kg = nombre(c.valeurs[`${e.id}-${i}-kg`], 0, 1000);
@@ -525,12 +563,57 @@ if (typeof document !== 'undefined') (async function () {
     return blocs;
   }
 
+  // ----- Bibliothèque d'exercices -----
+  function vueBiblio() {
+    if (!biblio) { try { biblio = JSON.parse(localStorage.getItem(CLE_BIBLIO) || 'null'); } catch (e) { biblio = null; } }
+    const credit = el('p', { class: 'discret' }, BIBLIO.credit + ' ', el('a', { href: BIBLIO.lien, target: '_blank', rel: 'noopener', text: 'Source' }));
+    if (!biblio) {
+      if (!biblioEtat) chargerBiblio();
+      return [el('h1', { text: 'Bibliothèque' }), carte(biblioEtat === 'erreur'
+        ? [el('p', { text: 'La bibliothèque n’a pas pu être chargée. Vérifie ta connexion.' }), el('button', { class: 'large', type: 'button', text: 'Réessayer', onclick: () => { biblioEtat = ''; afficher(); } })]
+        : el('p', { class: 'discret', text: 'Chargement de la bibliothèque…' }))];
+    }
+    const e = fiche && biblio.find((q) => q.id === fiche);
+    if (e) {
+      const c = etat.enCours, enMuscu = c && plan.seances[c.id] && plan.seances[c.id].type === 'musculation';
+      return [el('h1', { text: e.nom }), carte(
+        el('p', { class: 'discret', text: [e.muscles.join(', '), e.materiel.join(', ')].filter(Boolean).join(' · ') }),
+        el('p', { text: e.desc }),
+        el('ol', { class: 'etapes' }, ...e.etapes.map((t) => el('li', { text: t }))),
+        /^https:\/\//.test(e.url || '') ? el('a', { class: 'bouton large', href: e.url, target: '_blank', rel: 'noopener', text: 'Voir l’animation' }) : null,
+        enMuscu ? el('button', { class: 'large', type: 'button', text: 'Ajouter à ma séance', onclick: () => {
+          const id = 'lib:' + e.id;
+          if (!(c.valeurs.ajouts || []).includes(id) && !plan.seances[c.id].exercices.some((q) => q.id === id)) c.valeurs.ajouts = (c.valeurs.ajouts || []).concat(id);
+          etat.noms[id] = e.nom; enregistrer(); message(`${e.nom} ajouté à la séance.`); aller('seance');
+        } }) : el('p', { class: 'discret', text: 'Commence une séance de musculation pour pouvoir y ajouter cet exercice.' }),
+        el('button', { class: 'large secondaire', type: 'button', text: 'Retour à la liste', onclick: () => { fiche = null; afficher(); } })), credit];
+    }
+    const muscles = [...new Set(biblio.flatMap((q) => q.muscles))].sort((a, b) => a.localeCompare(b, 'fr'));
+    const resultats = el('div', { class: 'resultats' });
+    const remplir = () => {
+      const trouves = chercher(biblio, recherche, muscleChoisi, 40);
+      resultats.textContent = '';
+      resultats.append(el('p', { class: 'discret', text: trouves.length === 40 ? 'Les 40 premiers résultats. Précise ta recherche pour en voir d’autres.' : `${trouves.length} exercice${trouves.length > 1 ? 's' : ''}.` }),
+        ...trouves.map((q) => el('button', { class: 'secondaire resultat', type: 'button', onclick: () => { fiche = q.id; afficher(); $('vue').scrollTop = 0; } },
+          el('strong', { text: q.nom }), el('span', { class: 'discret', text: q.muscles.join(', ') }))));
+    };
+    const select = el('select', { id: 'biblio-muscle', onchange: (ev) => { muscleChoisi = ev.target.value; remplir(); } }, el('option', { value: '', text: 'Tous les muscles' }), ...muscles.map((m) => el('option', { value: m, text: m })));
+    select.value = muscleChoisi;
+    remplir();
+    return [el('h1', { text: 'Bibliothèque' }), carte(el('div', { class: 'grille' },
+      champ('Chercher un exercice', el('input', { id: 'biblio-recherche', type: 'search', autocomplete: 'off', value: recherche, oninput: (ev) => { recherche = ev.target.value; remplir(); } })),
+      champ('Muscle', select)), el('p', { class: 'discret', text: `${biblio.length} exercices avec leur fiche en français.` }), resultats), credit];
+  }
+
   // ----- Plus : plan et données -----
   function vuePlus() {
     const zonePlan = el('textarea', { id: 'texte-plan', rows: 4, placeholder: 'Colle ici le plan envoyé par Claude' });
     const zoneDonnees = el('textarea', { id: 'texte-donnees', rows: 4, placeholder: 'Colle ici une sauvegarde' });
     const export_ = () => JSON.stringify({ app: 'suivi', plan: plan ? plan.nom : null, etat });
     return [el('h1', { text: 'Plan et données' }),
+      carte(el('h2', { text: 'Bibliothèque d’exercices' }),
+        el('p', { class: 'discret', text: 'Cherche un exercice, lis sa fiche, ouvre son animation, ajoute-le à ta séance.' }),
+        el('button', { class: 'large', type: 'button', text: 'Ouvrir la bibliothèque', onclick: () => { fiche = null; aller('biblio'); } })),
       carte(el('h2', { text: 'Envoyer mes données à Claude' }),
         el('p', { class: 'discret', text: 'Copie tes données, puis colle-les dans la conversation. C’est aussi ta sauvegarde.' }),
         el('button', { class: 'large', type: 'button', text: 'Copier mes données', onclick: async () => { try { await navigator.clipboard.writeText(export_()); message('Données copiées.'); } catch (e) { message('La copie a été refusée par le téléphone.', true); } } }),
