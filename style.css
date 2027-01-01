@@ -1,0 +1,106 @@
+/* Cap 68 : jetons du système de design, puis composants. */
+:root{--fond:#eef2f5;--surface:#ffffff;--surface-creuse:#e3e9ee;--texte:#12202b;--texte-second:#43535f;--trait:#ccd6dd;--contour:#667784;--action:#0b5394;--sur-action:#ffffff;--action-doux:#dcebf8;--reussi:#1a6638;--sur-reussi:#ffffff;--reussi-doux:#dcf1e3;--attention:#824600;--attention-doux:#fdebd1;--alerte:#a3201b;--sur-alerte:#ffffff;--alerte-doux:#fbe3e1}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--fond:#0e151a;--surface:#18222a;--surface-creuse:#24313b;--texte:#edf3f7;--texte-second:#b1bfca;--trait:#33434f;--contour:#8496a3;--action:#86c1f4;--sur-action:#06233c;--action-doux:#17364e;--reussi:#83d69f;--sur-reussi:#0a2714;--reussi-doux:#173726;--attention:#f3b765;--attention-doux:#402c11;--alerte:#ffa59d;--sur-alerte:#3a0907;--alerte-doux:#47211f}}
+:root{--espace-4:4px;--espace-8:8px;--espace-12:12px;--espace-16:16px;--espace-24:24px;--espace-32:32px;--rayon-8:8px;--rayon-12:12px;--rayon-16:16px;--rayon-rond:999px;--tactile-min:48px;--tactile-courant:56px;--tactile-effort:64px;--icone:24px;--trait-fin:1px;--trait-fort:2px;--trait-focus:3px;--font-texte:"Atkinson Hyperlegible Next", system-ui, sans-serif}
+.chiffre-geant{font-family:var(--font-texte);font-size:4rem;line-height:4rem;font-weight:700}
+.chiffre-cle{font-family:var(--font-texte);font-size:2.25rem;line-height:2.5rem;font-weight:700}
+.chiffre-saisie{font-family:var(--font-texte);font-size:1.5rem;line-height:2rem;font-weight:600}
+.titre-ecran{font-family:var(--font-texte);font-size:1.75rem;line-height:2.125rem;font-weight:700}
+.titre-bloc{font-family:var(--font-texte);font-size:1.375rem;line-height:1.75rem;font-weight:700}
+.corps{font-family:var(--font-texte);font-size:1.125rem;line-height:1.6875rem;font-weight:400}
+.libelle{font-family:var(--font-texte);font-size:1.125rem;line-height:1.5rem;font-weight:600}
+.bouton{font-family:var(--font-texte);font-size:1.125rem;line-height:1.5rem;font-weight:700}
+.note{font-family:var(--font-texte);font-size:1rem;line-height:1.4375rem;font-weight:400}
+.onglet{font-family:var(--font-texte);font-size:1rem;line-height:1.25rem;font-weight:600}
+/* Composants de Cap 68. Aucune position fixe, collante ou absolue, aucun z-index, aucune ombre : rien ne se superpose. */
+*{box-sizing:border-box}
+body{margin:0;background:var(--fond);color:var(--texte);font-family:var(--font-texte)}
+h1,h2,h3,p,ul,ol,dl,dd{margin:0;padding:0}ul,ol{list-style:none}
+button,input,textarea{font:inherit;color:inherit;margin:0}a{color:inherit;text-decoration:none}
+.chiffre-geant,.chiffre-cle,.chiffre-saisie,.c-nombres{font-variant-numeric:tabular-nums}
+.c-second{color:var(--texte-second)}.c-reussi{color:var(--reussi)}.c-attention{color:var(--attention)}.c-alerte{color:var(--alerte)}.c-lien{color:var(--action)}
+.c-icone{width:var(--icone);height:var(--icone);flex:none;display:block}
+.c-pile{display:flex;flex-direction:column;gap:var(--espace-12)}.c-pile-serree{display:flex;flex-direction:column;gap:var(--espace-4)}
+.c-blocs{display:flex;flex-direction:column;gap:var(--espace-24)}
+.c-rangee{display:flex;gap:var(--espace-12);flex-wrap:wrap}.c-rangee>*{flex:1 1 130px}
+.c-mot{display:flex;align-items:center;gap:var(--espace-8)}
+.c-entre{display:flex;justify-content:space-between;align-items:baseline;gap:var(--espace-12);flex-wrap:wrap}
+:focus-visible{outline:var(--trait-focus) solid var(--action);outline-offset:2px}
+/* Écran : quatre zones empilées, seule la zone de contenu défile */
+.c-ecran{display:flex;flex-direction:column;height:100%;background:var(--fond);overflow:hidden}
+.c-entete{flex:none;display:flex;align-items:center;gap:var(--espace-8);min-height:64px;padding:var(--espace-8) var(--espace-16);background:var(--surface);border-bottom:var(--trait-fin) solid var(--trait)}
+.c-entete>h1{flex:1;min-width:0}
+.c-contenu{flex:1;min-height:0;overflow-y:auto;padding:var(--espace-24) var(--espace-16);display:flex;flex-direction:column;gap:var(--espace-24)}
+.c-contenu>*{flex:none}
+.c-barre{flex:none;display:flex;flex-direction:column;gap:var(--espace-12);padding:var(--espace-12) var(--espace-16);background:var(--surface);border-top:var(--trait-fin) solid var(--trait)}
+.c-onglets{flex:none;display:flex;background:var(--surface);border-top:var(--trait-fin) solid var(--trait)}
+.c-onglet{flex:1 1 auto;min-width:72px;min-height:72px;padding:var(--espace-8) 2px;border:0;border-top:4px solid var(--surface);background:none;color:var(--texte-second);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:var(--espace-4);cursor:pointer}
+.c-onglet.onglet{font-size:min(1rem,4.6vw)}
+.c-onglet[aria-current=page]{color:var(--action);border-top-color:var(--action)}
+/* Bloc et liste */
+.c-bloc{background:var(--surface);border:var(--trait-fin) solid var(--trait);border-radius:var(--rayon-16);padding:var(--espace-16);display:flex;flex-direction:column;gap:var(--espace-12)}
+.c-bloc.encours{border:var(--trait-fort) solid var(--action)}
+.c-liste>li{border-top:var(--trait-fin) solid var(--trait)}.c-liste>li:first-child{border-top:0}
+.c-ligne{width:100%;min-height:var(--tactile-courant);padding:var(--espace-12) 0;background:none;border:0;display:flex;align-items:center;gap:var(--espace-12);text-align:left}
+button.c-ligne,a.c-ligne{cursor:pointer}.c-ligne>.corps-ligne{flex:1;min-width:0;display:flex;flex-direction:column;gap:var(--espace-4)}
+.c-bloc>.c-liste:first-child{margin-top:calc(-1*var(--espace-12))}.c-bloc>.c-liste:last-child{margin-bottom:calc(-1*var(--espace-12))}
+/* Actions */
+.c-bouton{width:100%;min-height:var(--tactile-courant);padding:var(--espace-12) var(--espace-16);border-radius:var(--rayon-12);border:var(--trait-fort) solid var(--action);background:var(--action);color:var(--sur-action);display:flex;align-items:center;justify-content:center;gap:var(--espace-8);text-align:center;cursor:pointer}
+.c-bouton.effort{min-height:var(--tactile-effort)}
+.c-bouton.second{background:var(--surface);color:var(--action)}
+.c-bouton.discret{background:none;border-color:transparent;color:var(--action)}
+.c-bouton.danger{background:var(--surface);border-color:var(--alerte);color:var(--alerte)}
+.c-bouton.danger-sur{background:var(--alerte);border-color:var(--alerte);color:var(--sur-alerte)}
+.c-bouton:active{background:var(--texte);border-color:var(--texte);color:var(--surface)}
+.c-bouton:disabled{background:var(--surface-creuse);border-color:var(--surface-creuse);color:var(--texte-second);cursor:default}
+.c-carre{flex:none;width:var(--tactile-courant);height:var(--tactile-courant);padding:0;border-radius:var(--rayon-12);border:var(--trait-fort) solid var(--action);background:var(--surface);color:var(--action);display:flex;align-items:center;justify-content:center;cursor:pointer}
+.c-carre.nu{border-color:transparent;background:none}
+.effort>.c-carre{width:var(--tactile-effort);height:var(--tactile-effort)}
+/* Saisie */
+.c-champ{display:flex;flex-direction:column;gap:var(--espace-8)}
+.c-champ input{width:100%;min-width:0;min-height:var(--tactile-courant);padding:var(--espace-8) var(--espace-12);border:var(--trait-fort) solid var(--contour);border-radius:var(--rayon-12);background:var(--surface)}
+.c-champ input.nombre{text-align:center}
+.c-champ input[aria-invalid=true]{border-color:var(--alerte)}
+.c-reglage{display:flex;gap:var(--espace-8);align-items:center}.c-reglage>input{flex:1}
+.c-champ textarea{width:100%;min-height:112px;padding:var(--espace-12);border:var(--trait-fort) solid var(--contour);border-radius:var(--rayon-12);background:var(--surface);color:inherit;resize:none;display:block}
+.effort>input{min-height:var(--tactile-effort)}
+.c-choix{display:flex;flex-wrap:wrap;gap:var(--espace-8)}
+.c-option{min-width:var(--tactile-courant);min-height:var(--tactile-courant);padding:var(--espace-8) var(--espace-16);border:var(--trait-fort) solid var(--contour);border-radius:var(--rayon-12);background:var(--surface);display:flex;align-items:center;justify-content:center;gap:var(--espace-8);cursor:pointer}
+.c-option[aria-pressed=true]{background:var(--action-doux);border-color:var(--action);color:var(--action)}
+.c-echelle{display:grid;grid-template-columns:repeat(5,1fr);gap:var(--espace-8)}.c-echelle .c-option{padding:0;min-width:48px}
+/* Information */
+.c-etat{align-self:flex-start;display:inline-flex;align-items:center;gap:var(--espace-8);padding:var(--espace-4) var(--espace-12) var(--espace-4) var(--espace-8);border-radius:var(--rayon-8);color:var(--texte-second);background:var(--surface-creuse)}
+.c-etat.reussi{color:var(--reussi);background:var(--reussi-doux)}.c-etat.attention{color:var(--attention);background:var(--attention-doux)}.c-etat.alerte{color:var(--alerte);background:var(--alerte-doux)}.c-etat.encours{color:var(--action);background:var(--action-doux)}.c-etat.record{color:var(--sur-reussi);background:var(--reussi)}
+.c-message{display:flex;align-items:center;gap:var(--espace-12);padding:var(--espace-12);border-radius:var(--rayon-12);background:var(--reussi-doux)}
+.c-message>.texte-message{flex:1;min-width:0}.c-message>.c-icone{color:var(--reussi)}
+.c-message.attention{background:var(--attention-doux)}.c-message.attention>.c-icone{color:var(--attention)}
+.c-message.alerte{background:var(--alerte-doux)}.c-message.alerte>.c-icone{color:var(--alerte)}
+.c-progression{height:12px;border-radius:var(--rayon-rond);background:var(--surface-creuse);overflow:hidden}.c-progression>span{display:block;height:100%;border-radius:var(--rayon-rond);background:var(--reussi)}.c-progression.neutre>span{background:var(--texte)}
+.c-minuteur{display:flex;align-items:center;justify-content:space-between;gap:var(--espace-12);flex-wrap:wrap}
+.c-semaine{display:grid;grid-template-columns:repeat(7,1fr);gap:var(--espace-4)}
+.c-semaine>li{display:flex;flex-direction:column;align-items:center;gap:var(--espace-4);padding:var(--espace-8) 0;border-radius:var(--rayon-8)}
+.c-semaine>.jour{background:var(--action-doux);color:var(--action)}
+.c-courbe{width:100%;height:auto;display:block}
+.c-legende{display:flex;flex-wrap:wrap;gap:var(--espace-8) var(--espace-16)}.c-legende svg{width:32px;height:16px;flex:none}
+/* Séries : une seule grande, les autres en lignes */
+.c-maintenant{background:var(--action-doux);border:var(--trait-fort) solid var(--action);border-radius:var(--rayon-12);padding:var(--espace-16);display:flex;flex-direction:column;gap:var(--espace-16)}
+.c-contenu{scrollbar-width:none}
+/* Propre à l'app */
+#actions:empty{display:none}
+html,body{height:100%}
+[hidden]{display:none!important}
+.c-ecran{max-width:560px;margin:0 auto}
+.c-entete>h1:focus{outline:none}
+.c-contenu:focus{outline:none}
+.c-barre,.c-onglets{padding-bottom:max(var(--bas,0px),env(safe-area-inset-bottom))}
+.c-barre{--bas:var(--espace-12)}
+.c-message .c-bouton{width:auto;flex:none}
+.c-courbe text{font-size:16px;font-family:var(--font-texte);fill:var(--texte-second)}
+.c-etapes>li{display:flex;gap:var(--espace-12);padding:var(--espace-12) 0}
+.c-credit a{color:var(--action);text-decoration:underline}
+.corps-ligne>*,.c-entete>h1,.corps{overflow-wrap:anywhere}
+.c-ligne>.libelle{text-align:right;flex:0 1 auto}
+.c-minuteur .c-bouton{flex:1 1 140px}
+/* Clavier ouvert sur un petit écran : la place va à la saisie et à son bouton */
+@media (max-height:480px){.saisie .c-onglets{display:none}}
+@media (prefers-reduced-motion:no-preference){.c-progression>span{transition:width .15s}}
