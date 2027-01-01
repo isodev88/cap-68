@@ -144,6 +144,37 @@ function etatFigure(figure, faites) {
   return { faites: n, total, courante: n < total ? figure.etapes[n] : null };
 }
 
+// ----- Repas décrits en texte libre -----
+// Le chiffrage se fait hors de l'app : elle prépare la demande, puis relit la réponse collée.
+function messageRepas(r) {
+  return `Cap 68, repas ${r.id}\n« ${r.texte} »\n\nEstime chaque aliment de ce repas. Réponds par une seule ligne JSON, sans autre texte, sous cette forme :\n{"cap68":"repas","id":"${r.id}","lignes":[{"nom":"aliment","quantite":"120 g","kcal":300,"proteines":12}]}`;
+}
+// Renvoie { id, lignes } ou { erreur }.
+function lireRepas(texte) {
+  const t = String(texte || ''), brut = t.slice(t.indexOf('{'), t.lastIndexOf('}') + 1);
+  let o = null;
+  for (const essai of [brut, brut.replace(/[“”«»]/g, '"')]) { try { o = JSON.parse(essai); break; } catch (e) { /* on essaie la suite */ } }
+  if (!o || o.cap68 !== 'repas' || !Array.isArray(o.lignes) || !o.lignes.length) return { erreur: 'Réponse illisible. Colle la ligne entière, de { à }.' };
+  const lignes = [];
+  for (const l of o.lignes.slice(0, 40)) {
+    const kcal = Number(l && l.kcal), prot = Number(l && l.proteines);
+    if (!l || typeof l.nom !== 'string' || !l.nom.trim() || !(kcal >= 0 && kcal <= 5000)) return { erreur: 'Une ligne de la réponse est incomplète.' };
+    lignes.push({ nom: l.nom.trim().slice(0, 80), quantite: String(l.quantite || '').slice(0, 40), kcal: Math.round(kcal), proteines: prot >= 0 && prot <= 500 ? Math.round(prot) : 0 });
+  }
+  return { id: String(o.id || ''), lignes };
+}
+// Total d'une journée ; attente = repas pas encore chiffrés.
+function totalRepas(repas, date) {
+  const t = { kcal: 0, proteines: 0, repas: 0, attente: 0 };
+  for (const r of repas) {
+    if (r.date !== date) continue;
+    t.repas++;
+    if (!r.lignes) { t.attente++; continue; }
+    for (const l of r.lignes) { t.kcal += l.kcal || 0; t.proteines += l.proteines || 0; }
+  }
+  return t;
+}
+
 // Recherche dans une bibliothèque d'exercices [{nom, alias, muscles}] : tous les mots doivent se trouver
 // dans le nom ou un autre nom, sans tenir compte des accents ni des majuscules. Filtre optionnel par muscle.
 const sansAccent = (t) => String(t).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
@@ -185,6 +216,7 @@ function validerPlan(p) {
   const figures = new Set((p.figures || []).map((f) => f.id));
   for (const f of p.figures || []) if (!Array.isArray(f.etapes) || !f.etapes.length) err.push(`Figure ${f.id} : il manque les étapes.`);
   for (const id of p.figures_actives || []) if (!figures.has(id)) err.push(`Figure suivie inconnue : ${id}.`);
+  if (p.nutrition && !(p.nutrition.kcal > 0)) err.push('Nutrition : il manque les calories visées.');
   for (const b of p.programme) {
     if (!Array.isArray(b.semaines) || b.semaines.length !== 2) { err.push('Un bloc du programme n’a pas ses semaines.'); continue; }
     for (const v of Object.values(b.jours || {})) {
@@ -196,7 +228,7 @@ function validerPlan(p) {
 }
 
 // Données vides, et reprise des données de la première version de l'app.
-function etatVide() { return { v: 2, mesures: {}, journal: [], douleurs: [], tests: [], reports: {}, noms: {}, figures: {}, figuresActives: null, enCours: null, decalage: 0, maj: null }; }
+function etatVide() { return { v: 2, mesures: {}, journal: [], douleurs: [], tests: [], reports: {}, noms: {}, figures: {}, figuresActives: null, repas: [], enCours: null, decalage: 0, maj: null }; }
 function migrer(ancien) {
   if (ancien && ancien.v === 2) return Object.assign(etatVide(), ancien);
   const e = etatVide();
@@ -211,7 +243,7 @@ function migrer(ancien) {
   return e;
 }
 
-if (typeof module !== 'undefined') module.exports = { decaler, seancesFaites, jour, iso, interpole, semaineDe, prevu, moyenne7, rythme, conseil, dernierePerf, fourchette, chargeConseillee, unRM, forceParDate, record, effectif, prochainJourLibre, chercher, etatFigure, validerPlan, migrer, etatVide };
+if (typeof module !== 'undefined') module.exports = { messageRepas, lireRepas, totalRepas, decaler, seancesFaites, jour, iso, interpole, semaineDe, prevu, moyenne7, rythme, conseil, dernierePerf, fourchette, chargeConseillee, unRM, forceParDate, record, effectif, prochainJourLibre, chercher, etatFigure, validerPlan, migrer, etatVide };
 
 // ---------- Interface ----------
 if (typeof document !== 'undefined') (async function () {
@@ -299,7 +331,7 @@ if (typeof document !== 'undefined') (async function () {
     const v = $('vue');
     v.textContent = '';
     if (!plan) { v.append(el('h1', { text: document.title }), carte(el('p', { text: 'Aucun plan n’est chargé. Connecte-toi à Internet et rouvre l’app, ou importe un plan dans l’onglet Plus.' }))); if (vue === 'plus') v.append(...vuePlus()); return; }
-    v.append(...({ jour: vueJour, seance: vueSeance, suivi: vueSuivi, plus: vuePlus, biblio: vueBiblio, figures: vueFigures })[vue]());
+    v.append(...({ jour: vueJour, seance: vueSeance, suivi: vueSuivi, plus: vuePlus, biblio: vueBiblio, figures: vueFigures, repas: vueRepas })[vue]());
   }
 
   const prog = () => decaler(plan, etat.decalage);
@@ -325,6 +357,8 @@ if (typeof document !== 'undefined') (async function () {
     }
     const quotidiennes = plan.mesures.filter((m) => m.quotidien);
     if (quotidiennes.length) blocs.push(carte(el('h2', { text: 'Mesures du jour' }), ...quotidiennes.map((m) => formulaireMesure(m))));
+
+    blocs.push(carteRepasDuJour());
 
     const p = effectif(prog(), etat.reports, d), sem = semaineDe(prog(), d), fait = etat.journal.filter((e) => e.date === d);
     const c = carte(el('p', { class: 'discret', text: JOURS[new Date().getDay()] + (sem ? `, semaine ${sem}` : '') }));
@@ -618,6 +652,79 @@ if (typeof document !== 'undefined') (async function () {
       })));
     }
     blocs.push(el('button', { class: 'large secondaire', type: 'button', text: 'Retour au suivi', onclick: () => aller('suivi') }));
+    return blocs;
+  }
+
+  // ----- Repas -----
+  const cible = () => plan.nutrition || {};
+  const resumeRepas = (t) => `${fr(t.kcal, 0)} kcal${cible().kcal ? ` sur ${fr(cible().kcal, 0)}` : ''}, ${fr(t.proteines, 0)} g de protéines${cible().proteines ? ` sur ${fr(cible().proteines, 0)}` : ''}`;
+  function carteRepasDuJour() {
+    const t = totalRepas(etat.repas, auj());
+    return carte(el('h2', { text: 'Repas' }),
+      el('p', { text: t.repas ? point(resumeRepas(t)) : 'Aucun repas noté aujourd’hui.' }),
+      t.attente ? el('p', { class: 'pastille retard', text: `${t.attente} repas à chiffrer` }) : null,
+      el('button', { class: 'large secondaire', type: 'button', text: 'Noter un repas', onclick: () => aller('repas') }));
+  }
+  function appliquerReponse(texte, defaut) {
+    const r = lireRepas(texte);
+    if (r.erreur) { message(r.erreur, true); return; }
+    const repas = etat.repas.find((x) => x.id === r.id) || defaut;
+    if (!repas) { message('Cette réponse ne correspond à aucun repas noté.', true); return; }
+    repas.lignes = r.lignes; enregistrer(); message('Repas chiffré. Corrige une ligne si besoin.'); afficher();
+  }
+  function vueRepas() {
+    const d = auj(), blocs = [el('h1', { text: 'Repas' })];
+    const texte = el('textarea', { id: 'repas-texte', rows: 4, placeholder: 'Exemple : une demi-baguette, 100 g de pastrami, un yaourt' });
+    blocs.push(carte(el('form', { onsubmit: (e) => {
+      e.preventDefault();
+      const t = texte.value.trim();
+      if (!t) { message('Décris ton repas d’abord.', true); return; }
+      etat.repas.push({ id: 'r' + Date.now().toString(36), date: d, texte: t.slice(0, 1000), lignes: null });
+      enregistrer(); message('Repas noté.'); afficher();
+    } }, el('label', { class: 'plein' }, 'Ce que tu as mangé. Le micro du clavier permet de le dicter.', texte),
+      el('button', { class: 'large', type: 'submit', text: 'Noter ce repas' }))));
+
+    const attente = etat.repas.filter((r) => !r.lignes);
+    if (attente.length) {
+      const reponse = el('textarea', { id: 'repas-reponse', rows: 3 });
+      blocs.push(carte(el('h2', { text: 'Réponse de Claude' }),
+        el('p', { class: 'discret', text: 'Envoie un repas à Claude avec son bouton, puis colle ici la ligne qu’il te renvoie.' }),
+        el('label', {}, 'Réponse à coller', reponse),
+        el('button', { class: 'large', type: 'button', text: 'Valider la réponse', onclick: () => appliquerReponse(reponse.value, attente.length === 1 ? attente[0] : null) })));
+    }
+
+    const duJour = etat.repas.filter((r) => r.date === d);
+    const totalJour = el('p'), majJour = () => { totalJour.textContent = point(`Aujourd’hui : ${resumeRepas(totalRepas(etat.repas, d))}`); };
+    if (duJour.length) { majJour(); blocs.push(totalJour); }
+    for (const r of duJour.slice().reverse()) {
+      const c = carte(el('p', { text: r.texte }));
+      if (!r.lignes) c.append(el('p', { class: 'pastille retard', text: 'À chiffrer' }), el('div', { class: 'rangee' },
+        el('button', { type: 'button', text: 'Envoyer à Claude', onclick: async () => {
+          const m = messageRepas(r);
+          try { if (navigator.share) await navigator.share({ text: m }); else { await navigator.clipboard.writeText(m); message('Demande copiée. Colle-la dans Claude.'); } }
+          catch (e) { if (e.name !== 'AbortError') message('L’envoi a été refusé par le téléphone.', true); }
+        } }),
+        el('button', { class: 'secondaire', type: 'button', text: 'Chiffrer à la main', onclick: () => { r.lignes = [{ nom: 'Repas entier', quantite: '', kcal: 0, proteines: 0 }]; enregistrer(); afficher(); } })));
+      else {
+        const total = el('p', { class: 'discret' });
+        const maj = () => { total.textContent = `Total : ${fr(r.lignes.reduce((s, l) => s + l.kcal, 0), 0)} kcal, ${fr(r.lignes.reduce((s, l) => s + l.proteines, 0), 0)} g de protéines`; };
+        r.lignes.forEach((l, i) => {
+          const saisie = (cle, max) => el('input', { id: `${r.id}-${cle}-${i}`, inputmode: 'numeric', autocomplete: 'off', value: String(l[cle]), oninput: (e) => { l[cle] = nombre(e.target.value, 0, max) || 0; enregistrer(); maj(); majJour(); } });
+          c.append(el('p', { text: l.nom + (l.quantite ? `, ${l.quantite}` : '') }), el('div', { class: 'rangee' }, champ('kcal', saisie('kcal', 5000)), champ('Protéines en g', saisie('proteines', 500))));
+        });
+        maj(); c.append(total);
+      }
+      c.append(el('button', { class: 'secondaire', type: 'button', text: 'Supprimer ce repas', onclick: (ev) => {
+        if (!ev.target.dataset.sur) { ev.target.dataset.sur = '1'; ev.target.textContent = 'Appuie encore pour confirmer'; return; }
+        etat.repas = etat.repas.filter((x) => x !== r); enregistrer(); afficher();
+      } }));
+      blocs.push(c);
+    }
+
+    const jours = [];
+    for (let i = 1; i <= 7; i++) { const k = iso(jour(d) - i), t = totalRepas(etat.repas, k); if (t.repas) jours.push(el('li', {}, el('span', { text: nomJour(k) }), el('span', { text: `${fr(t.kcal, 0)} kcal, ${fr(t.proteines, 0)} g` + (t.attente ? `, ${t.attente} à chiffrer` : '') }))); }
+    if (jours.length) blocs.push(carte(el('h2', { text: 'Sept derniers jours' }), el('ul', { class: 'liste' }, ...jours)));
+    blocs.push(el('button', { class: 'large secondaire', type: 'button', text: 'Retour à aujourd’hui', onclick: () => aller('jour') }));
     return blocs;
   }
 
