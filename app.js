@@ -60,13 +60,22 @@ function rythme(valeurs, date, jalons, min) {
   return (baisse ? a - b : b - a) / 3;
 }
 
+// Où en est le rythme : 'attente' | 'rapide' | 'lent' | 'bon'.
+function etatRythme(objectif, r, date) {
+  const regle = objectif.rythme || {};
+  if (r === null) return 'attente';
+  if (regle.max !== undefined && r > regle.max) return 'rapide';
+  if (regle.min !== undefined && r < regle.min && !(regle.mois_sans_minimum || []).includes(+date.slice(5, 7))) return 'lent';
+  return 'bon';
+}
+
 function conseil(objectif, r, date) {
   const regle = objectif.rythme;
   if (!regle) return '';
-  if (r === null) return 'Le rythme se calcule après trois semaines de mesures' + (regle.mesures_min ? `, avec au moins ${regle.mesures_min} mesures par semaine.` : '.');
-  if (regle.max !== undefined && r > regle.max) return regle.trop_rapide || 'Rythme plus rapide que prévu.';
-  const sansMin = (regle.mois_sans_minimum || []).includes(+date.slice(5, 7));
-  if (regle.min !== undefined && r < regle.min && !sansMin) return regle.trop_lent || 'Rythme plus lent que prévu.';
+  const e = etatRythme(objectif, r, date);
+  if (e === 'attente') return 'Le rythme se calcule après trois semaines de mesures' + (regle.mesures_min ? `, avec au moins ${regle.mesures_min} mesures par semaine.` : '.');
+  if (e === 'rapide') return regle.trop_rapide || 'Rythme plus rapide que prévu.';
+  if (e === 'lent') return regle.trop_lent || 'Rythme plus lent que prévu.';
   return regle.bon || 'Rythme dans la cible.';
 }
 
@@ -100,6 +109,20 @@ function chargeConseillee(prevision, avant, pas) {
     return { kg: Math.round((kg + hausse) * 100) / 100, raison: `${f[1]} répétitions partout la dernière fois : ajoute ${String(hausse).replace('.', ',')} kg.` };
   }
   return { kg, raison: `Même charge que la dernière fois : vise ${f[1]} répétitions à chaque série.` };
+}
+
+// Pas des boutons − et + pour une charge : 1 kg jusqu'à 20 kg, 2,5 kg au-delà.
+const pasCharge = (kg, sens) => (kg < 20 || (kg === 20 && sens < 0) ? 1 : 2.5);
+// Durée en secondes lue dans une dose comme « 2 × 30 s par jambe » ou « 2 × 1 min », sinon 0.
+function secondesDe(dose) {
+  const m = /(?:^|×\s*)(\d+)\s*(s|min)(?![a-z])/.exec(String(dose || ''));
+  return m ? +m[1] * (m[2] === 'min' ? 60 : 1) : 0;
+}
+// Trois à cinq graduations rondes qui encadrent deux valeurs.
+function graduations(min, max) {
+  const ecart = Math.max(max - min, 1), brut = ecart / 3, p = 10 ** Math.floor(Math.log10(brut));
+  const pas = [1, 2, 5, 10].map((k) => k * p).find((k) => k >= brut), r = [];
+  for (let k = Math.floor(min / pas); ; k++) { r.push(Math.round(k * pas * 100) / 100); if (k * pas >= max && r.length > 1) return r; }
 }
 
 // Force maximale estimée sur une répétition (formule d'Epley), fiable jusqu'à 15 répétitions environ.
@@ -228,7 +251,7 @@ function validerPlan(p) {
 }
 
 // Données vides, et reprise des données de la première version de l'app.
-function etatVide() { return { v: 2, mesures: {}, journal: [], douleurs: [], tests: [], reports: {}, noms: {}, figures: {}, figuresActives: null, repas: [], enCours: null, decalage: 0, maj: null }; }
+function etatVide() { return { v: 2, mesures: {}, journal: [], douleurs: [], tests: [], reports: {}, noms: {}, figures: {}, figuresActives: null, repas: [], enCours: null, decalage: 0, sauvegarde: null, maj: null }; }
 function migrer(ancien) {
   if (ancien && ancien.v === 2) return Object.assign(etatVide(), ancien);
   const e = etatVide();
@@ -243,19 +266,30 @@ function migrer(ancien) {
   return e;
 }
 
-if (typeof module !== 'undefined') module.exports = { messageRepas, lireRepas, totalRepas, decaler, seancesFaites, jour, iso, interpole, semaineDe, prevu, moyenne7, rythme, conseil, dernierePerf, fourchette, chargeConseillee, unRM, forceParDate, record, effectif, prochainJourLibre, chercher, etatFigure, validerPlan, migrer, etatVide };
+if (typeof module !== 'undefined') module.exports = { etatRythme, pasCharge, secondesDe, graduations, messageRepas, lireRepas, totalRepas, decaler, seancesFaites, jour, iso, interpole, semaineDe, prevu, moyenne7, rythme, conseil, dernierePerf, fourchette, chargeConseillee, unRM, forceParDate, record, effectif, prochainJourLibre, chercher, etatFigure, validerPlan, migrer, etatVide };
 
 // ---------- Interface ----------
 if (typeof document !== 'undefined') (async function () {
-  const CLE = 'suivi2027', CLE_PLAN = 'suivi2027:plan';
-  const JOURS = ['Dimanche', 'Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi'];
+  const CLE = 'suivi2027', CLE_PLAN = 'suivi2027:plan', CLE_BIBLIO = 'suivi2027:biblio';
+  const JOURS = ['dimanche', 'lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi'];
   const ZONES = ['Cou', 'Épaule gauche', 'Épaule droite', 'Coude', 'Poignet', 'Haut du dos', 'Bas du dos', 'Hanche', 'Genou gauche', 'Genou droit', 'Cheville', 'Pied', 'Autre'];
+  const INSEC = '\u00a0';
   const $ = (id) => document.getElementById(id);
   const fr = (n, d = 1) => Number(n).toLocaleString('fr-FR', { minimumFractionDigits: 0, maximumFractionDigits: d });
+  const unite = (n, u, d) => fr(n, d) + (u ? INSEC + u : '');
   const auj = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
-  const dateCourte = (d) => new Date(jour(d) * 86400000).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+  const dateFr = (d, options) => new Date(jour(d) * 86400000).toLocaleDateString('fr-FR', Object.assign({ timeZone: 'UTC' }, options)).replace(/(^| )1 (?=\D)/, '$11er ');
+  const dateCourte = (d) => dateFr(d, { day: 'numeric', month: 'long' });
+  const nomJour = (d) => dateFr(d, { weekday: 'long', day: 'numeric', month: 'long' });
+  const ilYA = (d) => { const n = jour(auj()) - jour(d); return n <= 0 ? 'aujourd’hui' : n === 1 ? 'hier' : `il y a ${n} jours`; };
+  const maj = (t) => t.charAt(0).toUpperCase() + t.slice(1);
+  const mini = (t) => t.charAt(0).toLowerCase() + t.slice(1);
+  const point = (t) => (/[.!?]$/.test(t) ? t : t + '.');
+  const pluriel = (n, mot) => `${fr(n, 0)} ${mot}${n > 1 ? 's' : ''}`;
+  const texteNombre = (v) => (v === undefined || v === null || v === '' ? '' : String(v).replace('.', ','));
   const nombre = (texte, min, max) => { const v = parseFloat(String(texte).replace(',', '.')); return Number.isFinite(v) && v >= min && v <= max ? Math.round(v * 100) / 100 : null; };
 
+  // ----- Briques du système de design -----
   // Petit constructeur d'éléments : tout passe par textContent, jamais par du HTML.
   function el(tag, props, ...enfants) {
     const e = document.createElement(tag);
@@ -267,12 +301,82 @@ if (typeof document !== 'undefined') (async function () {
       else if (k === 'value') e.value = v;
       else e.setAttribute(k, v === true ? '' : v);
     }
-    for (const c of enfants.flat()) if (c) e.append(c);
+    for (const c of enfants.flat()) if (c || c === 0) e.append(c);
     return e;
   }
-  const carte = (...enfants) => el('div', { class: 'carte' }, ...enfants);
-  const champ = (libelle, input) => el('label', {}, libelle, input);
+  const NS = 'http://www.w3.org/2000/svg';
+  // Seul usage de innerHTML : les dessins fixes de icones.js.
+  function icone(nom) {
+    const s = document.createElementNS(NS, 'svg');
+    for (const [k, v] of Object.entries({ class: 'c-icone', viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' })) s.setAttribute(k, v);
+    s.innerHTML = ICONES[nom];
+    return s;
+  }
+  const bloc = (...enfants) => el('section', { class: 'c-bloc' }, ...enfants);
+  const titre = (texte) => el('h2', { class: 'titre-bloc', text: texte });
+  const corps = (texte) => el('p', { class: 'corps', text: texte });
+  const note = (texte) => el('p', { class: 'note c-second', text: texte });
+  const val = (texte) => el('span', { class: 'libelle', text: texte });
+  const entre = (...enfants) => el('div', { class: 'c-entre' }, ...enfants);
+  const mot = (ic, texte, couleur) => el('span', { class: `c-mot onglet c-${couleur}` }, icone(ic), el('span', { text: texte }));
+  const pastille = (genre, ic, texte) => el('span', { class: `c-etat onglet ${genre}` }, icone(ic), el('span', { text: texte }));
+  const bouton = (texte, genre, ic, action) => el('button', { type: 'button', class: `c-bouton bouton ${genre}`, onclick: action }, ic ? icone(ic) : null, el('span', { text: texte }));
+  const lien = (texte, genre, ic, href, props) => el('a', Object.assign({ class: `c-bouton bouton ${genre}`, href }, props), ic ? icone(ic) : null, el('span', { text: texte }));
+  // Action irréversible : le premier appui change le bouton au même endroit, le second agit.
+  const danger = (texte, confirmation, action) => {
+    const b = bouton(texte, 'danger', 'supprimer', () => {
+      if (b.classList.contains('danger-sur')) { action(); return; }
+      b.className = 'c-bouton bouton danger-sur'; b.lastChild.textContent = confirmation;
+    });
+    return b;
+  };
+  // Ligne de liste : avec une action, elle se touche en entier et porte une flèche bleue.
+  function ligne(ic, nom, detail, action, droite, grand) {
+    const dedans = [ic ? icone(ic) : null, el('span', { class: 'corps-ligne' }, el('span', { class: grand ? 'chiffre-saisie' : 'libelle', text: nom }), detail ? el('span', { class: 'note c-second', text: detail }) : null), droite];
+    return action ? el('button', { type: 'button', class: 'c-ligne', onclick: action }, ...dedans, el('span', { class: 'c-lien' }, icone('ouvrir'))) : el('div', { class: 'c-ligne' }, ...dedans);
+  }
+  const liste = (...lignes) => el('ul', { class: 'c-liste' }, ...lignes.flat().filter(Boolean).map((l) => el('li', {}, l)));
+  const cle = (valeur, u) => el('p', { class: 'chiffre-cle' }, valeur, u ? INSEC : '', u ? el('span', { class: 'libelle c-second', text: u }) : null);
+  function progression(nom, droite, part, genre) {
+    const pc = Math.round(Math.min(1, Math.max(0, part)) * 100), barre = el('span');
+    barre.style.width = pc + '%';
+    return el('div', { class: 'c-pile-serree' }, entre(val(nom), val(droite)),
+      el('div', { class: `c-progression ${genre || ''}`, role: 'progressbar', 'aria-label': nom, 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': pc }, barre));
+  }
+  let numero = 0;
+  // Nombre réglable au pouce ou au clavier. options : {pas: nombre ou fonction, effort, depart, change}
+  function reglage(nom, valeur, options) {
+    const o = options || {}, id = 'r' + (++numero);
+    const input = el('input', { id, class: 'chiffre-saisie nombre', inputmode: 'decimal', autocomplete: 'off', value: texteNombre(valeur), onfocus: (e) => e.target.select(), oninput: () => { input.removeAttribute('aria-invalid'); if (o.change) o.change(input.value); } });
+    const bouger = (sens) => {
+      const v = nombre(input.value, 0, 1e6), pas = typeof o.pas === 'function' ? o.pas(v || 0, sens) : o.pas || 1;
+      const n = v === null ? (o.depart === undefined || o.depart === null ? (sens > 0 ? pas : 0) : o.depart) : Math.max(0, Math.round((v + sens * pas) * 100) / 100);
+      input.value = texteNombre(n); input.removeAttribute('aria-invalid');
+      if (o.change) o.change(input.value);
+    };
+    const carre = (sens, ic, mots) => el('button', { type: 'button', class: 'c-carre', 'aria-label': `${nom} : ${mots}`, onclick: () => bouger(sens) }, icone(ic));
+    const e = el('div', { class: 'c-champ' }, el('label', { class: 'libelle', for: id, text: nom }), el('div', { class: `c-reglage ${o.effort ? 'effort' : ''}` }, carre(-1, 'retirer', 'moins'), input, carre(1, 'ajouter', 'plus')));
+    // Lit la valeur ; si elle ne convient pas, marque le champ et dit quoi faire.
+    e.lire = (min, max, aide) => { const v = nombre(input.value, min, max); if (v === null) { input.setAttribute('aria-invalid', 'true'); message(aide, 'alerte'); } return v; };
+    return e;
+  }
+  function saisieTexte(nom, exemple, valeur, change, lignes) {
+    const id = 't' + (++numero), props = { id, class: 'corps', placeholder: exemple, autocomplete: 'off', value: valeur || '', oninput: (e) => { if (change) change(e.target.value); } };
+    const input = el(lignes ? 'textarea' : 'input', props);
+    const e = el('div', { class: 'c-champ' }, el('label', { class: 'libelle', for: id, text: nom }), input);
+    e.saisie = input;
+    return e;
+  }
+  function echelle(nom, valeur, change) {
+    const e = el('div', { class: 'c-echelle', role: 'group', 'aria-label': nom });
+    for (let n = 1; n <= 10; n++) e.append(el('button', { type: 'button', class: 'c-option bouton', 'aria-pressed': String(n === valeur), text: n, onclick: (ev) => {
+      for (const b of e.children) b.setAttribute('aria-pressed', String(b === ev.currentTarget));
+      change(n);
+    } }));
+    return e;
+  }
 
+  // ----- Données -----
   let etat = etatVide();
   try { etat = migrer(JSON.parse(localStorage.getItem(CLE) || 'null')); } catch (e) { /* données illisibles : on repart à vide */ }
   let plan = null;
@@ -287,540 +391,764 @@ if (typeof document !== 'undefined') (async function () {
     } catch (e) { return false; /* hors connexion */ }
   }
   if (!plan) await chargerPlan();
-
-  let vue = 'jour', mesureSuivie = null, exoSuivi = null, minuteur = null;
-
-  // Bibliothèque d'exercices : des fiches libres chargées depuis leur source, puis gardées sur le téléphone.
-  const CLE_BIBLIO = 'suivi2027:biblio';
-  const BIBLIO = { base: 'https://raw.githubusercontent.com/hasaneyldrm/exercises-dataset/main/data/', lien: 'https://github.com/hasaneyldrm/exercises-dataset',
-    credit: 'Fiches d’exercices © MoveKit (movekit.com), licence CC BY 4.0. Contenu réduit et remis en forme.' };
-  let biblio = null, biblioEtat = '', recherche = '', muscleChoisi = '', fiche = null;
-  async function chargerBiblio() {
-    biblioEtat = 'charge';
-    try {
-      const [liste, fr] = await Promise.all(['exercises.json', 'i18n/fr.json'].map(async (f) => (await fetch(BIBLIO.base + f)).json()));
-      const liste2 = (t) => (Array.isArray(t) ? t : []);
-      biblio = liste.map((e) => {
-        const t = fr.exercises[e.slug] || {};
-        return { id: e.slug, nom: t.name || e.name, alias: liste2(t.aliases), desc: t.description || '', etapes: liste2(t.instructions),
-          muscles: liste2(e.primaryMuscles).map((m) => fr.muscles[m] || m), materiel: liste2(e.equipment).map((m) => fr.equipment[m] || m), url: e.url };
-      }).sort((a, b) => a.nom.localeCompare(b.nom, 'fr'));
-      biblioEtat = '';
-      try { localStorage.setItem(CLE_BIBLIO, JSON.stringify(biblio)); } catch (e) { /* pas assez de place : on rechargera la prochaine fois */ }
-    } catch (e) { biblioEtat = 'erreur'; }
-    if (vue === 'biblio') afficher();
-  }
-
   function enregistrer() {
     etat.maj = new Date().toISOString();
-    try { localStorage.setItem(CLE, JSON.stringify(etat)); return true; } catch (e) { message('L’enregistrement sur le téléphone a échoué.', true); return false; }
+    try { localStorage.setItem(CLE, JSON.stringify(etat)); return true; } catch (e) { message('L’enregistrement sur le téléphone a échoué. Télécharge une sauvegarde dans Réglages.', 'alerte'); return false; }
   }
-  function message(texte, erreur) {
-    const m = $('message');
-    m.textContent = texte;
-    m.className = erreur ? 'message erreur' : 'message';
-    m.hidden = false;
-    clearTimeout(message.t);
-    message.t = setTimeout(() => { m.hidden = true; }, 4500);
+  // Fait une action, l'enregistre, puis propose de l'annuler au lieu de demander « es-tu sûr ? ».
+  function agir(texte, action, suite) {
+    const avant = JSON.stringify(etat);
+    action();
+    if (enregistrer()) message(texte, '', () => { etat = JSON.parse(avant); enregistrer(); avis = null; afficher(); });
+    (suite || afficher)();
   }
-  function aller(nom) { vue = nom; afficher(); $('vue').scrollTop = 0; }
-  for (const b of document.querySelectorAll('nav button')) b.addEventListener('click', () => aller(b.dataset.vue));
 
+  // ----- Messages : dans la barre du bas, jamais par-dessus le contenu -----
+  let avis = null;
+  function message(texte, genre, annuler) { avis = { texte, genre: genre || '', annuler, neuf: !genre }; dessinerAvis(); }
+  function dessinerAvis() {
+    const z = $('avis');
+    z.textContent = '';
+    if (avis) z.append(el('div', { class: `c-message ${avis.genre}` }, icone(avis.genre ? 'erreur' : 'fait'), el('p', { class: 'texte-message libelle', text: avis.texte }),
+      avis.annuler ? el('button', { type: 'button', class: 'c-bouton discret bouton', text: 'Annuler', onclick: avis.annuler }) : null));
+    z.hidden = !avis;
+    $('barre').hidden = !avis && !$('actions').childNodes.length;
+  }
+
+  // ----- Navigation : une pile d'écrans, que le bouton retour du téléphone suit aussi -----
+  let pile = [{ vue: 'jour', p: {}, haut: 0 }];
+  const ici = () => pile[pile.length - 1];
+  const retenir = () => { ici().haut = $('vue').scrollTop; };
+  const ouvrir = () => { afficher(); $('vue').scrollTop = ici().haut; $('titre').focus({ preventScroll: true }); };
+  const entree = (vue, p) => ({ vue, p: p || {}, haut: 0 });
+  function aller(vue, p) { retenir(); pile.push(entree(vue, p)); history.pushState({ n: pile.length - 1 }, ''); ouvrir(); }
+  function remplacer(vue, p) { pile[pile.length - 1] = entree(vue, p); ouvrir(); }
+  function revenir(n) { const k = Math.min(n || 1, pile.length - 1); if (!k) { ouvrir(); return; } pile.length -= k; history.go(-k); ouvrir(); }
+  function racine(vue) {
+    const cible = vue === 'jour' ? [entree('jour')] : [entree('jour'), entree(vue)], ecart = cible.length - pile.length;
+    pile = cible;
+    if (ecart > 0) history.pushState({ n: 1 }, ''); else if (ecart < 0) history.go(ecart);
+    ouvrir();
+  }
+  history.replaceState({ n: 0 }, '');
+  addEventListener('popstate', (e) => {
+    const n = (e.state && e.state.n) || 0;
+    if (n > pile.length - 1) { history.go(pile.length - 1 - n); return; }
+    if (n < pile.length - 1) { pile.length = n + 1; ouvrir(); }
+  });
+  const ONGLETS = [['jour', 'aujourdhui', 'Aujourd’hui'], ['exercices', 'exercices', 'Exercices'], ['progres', 'progres', 'Progrès'], ['reglages', 'reglages', 'Réglages']];
+  for (const [vue, ic, nom] of ONGLETS) $('onglets').append(el('button', { type: 'button', class: 'c-onglet onglet', 'data-vue': vue, onclick: () => racine(vue) }, icone(ic), el('span', { text: nom })));
+  const enSaisie = () => !!document.activeElement && document.activeElement.matches('input, textarea');
+  const champSaisie = (e) => e.target.matches && e.target.matches('input, textarea');
+  addEventListener('focusin', (e) => { if (champSaisie(e)) { clearTimeout(champSaisie.t); document.body.classList.add('saisie'); } });
+  addEventListener('focusout', (e) => { if (champSaisie(e)) champSaisie.t = setTimeout(() => document.body.classList.remove('saisie'), 300); });
+
+  // Un écran rend {titre, contenu, barre, seance}. seance : plein écran, sans onglets.
   function afficher() {
-    for (const b of document.querySelectorAll('nav button')) b.setAttribute('aria-current', b.dataset.vue === vue ? 'page' : 'false');
-    const v = $('vue');
-    v.textContent = '';
-    if (!plan) { v.append(el('h1', { text: document.title }), carte(el('p', { text: 'Aucun plan n’est chargé. Connecte-toi à Internet et rouvre l’app, ou importe un plan dans l’onglet Plus.' }))); if (vue === 'plus') v.append(...vuePlus()); return; }
-    v.append(...({ jour: vueJour, seance: vueSeance, suivi: vueSuivi, plus: vuePlus, biblio: vueBiblio, figures: vueFigures, repas: vueRepas })[vue]());
+    if (avis && !avis.neuf) avis = null;
+    if (avis) avis.neuf = false;
+    const r = ici(), e = plan || ['reglages', 'plan', 'donnees'].includes(r.vue) ? ECRANS[r.vue](r.p) : { titre: document.title, contenu: [bloc(titre('Aucun plan chargé'), corps('Connecte-toi à Internet et rouvre l’app, ou colle un plan dans Réglages.'), bouton('Coller un plan', '', null, () => aller('plan')))] };
+    const sousEcran = pile.length > 1 && !ONGLETS.some(([v]) => v === r.vue && pile.length === 2 && !r.p.pour);
+    $('retour').hidden = !sousEcran;
+    $('titre').textContent = e.titre;
+    $('titre').className = sousEcran ? 'titre-bloc' : 'titre-ecran';
+    const haut = $('vue').scrollTop;
+    $('vue').replaceChildren(...e.contenu.flat().filter(Boolean));
+    $('vue').scrollTop = haut;
+    $('actions').replaceChildren(...(e.barre || []).filter(Boolean));
+    $('onglets').hidden = !!e.seance;
+    const actif = (pile[1] && ONGLETS.some(([v]) => v === pile[1].vue) ? pile[1] : pile[0]).vue;
+    for (const b of $('onglets').children) { if (b.dataset.vue === actif) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); }
+    // Un champ retiré de l'écran ne prévient pas toujours qu'il a perdu la main.
+    if (!enSaisie()) document.body.classList.remove('saisie');
+    dessinerAvis();
   }
+  $('retour').append(icone('retour'));
+  $('retour').addEventListener('click', () => revenir());
 
+  // ----- Accès au plan -----
   const prog = () => decaler(plan, etat.decalage);
-  const nomMesure = (id) => (plan.mesures.find((m) => m.id === id) || { nom: id, unite: '' });
-  const nomJour = (d) => `${JOURS[jourSemaine(d)].toLowerCase()} ${dateCourte(d)}`;
-  const point = (t) => (t.endsWith('.') ? t : t + '.');
-  const nomExo = (id) => (plan.exercices || []).find((e) => e.id === id) || { nom: etat.noms[id] || id };
-  // Exercices d'une séance de musculation : ceux du plan, puis ceux ajoutés depuis la bibliothèque.
-  const emplacements = (c, s) => s.exercices.concat((c.valeurs.ajouts || []).map((id) => ({ id, series: 3, reps: '8 à 12' })));
+  const nomMesure = (id) => plan.mesures.find((m) => m.id === id) || { id, nom: id, unite: '' };
+  const nomExo = (id) => (plan.exercices || []).find((e) => e.id === id) || { id, nom: etat.noms[id] || id };
+  const objectifDe = (id) => (plan.objectifs || []).find((o) => o.mesure === id);
+  const pasMesure = (m) => m.pas || { kg: 0.1, '%': 0.1, cm: 0.5, h: 0.5, m: 0.05, 'km/h': 0.1, min: 1 }[m.unite] || 1;
+  const derniere = (id, avant) => { const v = etat.mesures[id] || {}, d = Object.keys(v).filter((k) => !avant || k < avant).sort().pop(); return d ? { date: d, v: v[d] } : null; };
+  const perf = (q, secondes) => (q.kg ? `${unite(q.kg, 'kg', 2)} ×${INSEC}${q.reps}` : secondes ? `${q.reps}${INSEC}s` : pluriel(q.reps, 'répétition'));
+  // Plusieurs séries : la charge n'est répétée que si elle change, « 42,5 kg × 12, 12, 10 ».
+  const perfs = (series, secondes) => series.map((q, i) => (i && q.kg && q.kg === series[i - 1].kg ? String(q.reps) : perf(q, secondes))).join(', ');
+  const enSecondes = (id) => Object.values(plan.seances).some((s) => (s.exercices || []).some((e) => e.id === id && /s$/.test(e.reps)));
+  const resumeSeance = (s) => (s.type === 'musculation' ? `${pluriel(s.exercices.length, 'exercice')}, ${pluriel(s.exercices.reduce((t, e) => t + e.series, 0), 'série')}` : s.consigne || '');
 
   // ----- Aujourd'hui -----
-  function vueJour() {
-    const d = auj(), blocs = [el('h1', { text: document.title })];
-    for (const o of plan.objectifs || []) {
-      const m = nomMesure(o.mesure), valeurs = etat.mesures[o.mesure] || {};
-      const moy = moyenne7(valeurs, d), cible = interpole(o.jalons, d);
-      const r = rythme(valeurs, d, o.jalons, (o.rythme || {}).mesures_min);
-      blocs.push(carte(
-        el('div', { class: 'chiffres' },
-          el('div', {}, el('span', { text: `${m.nom}, moyenne sur 7 jours` }), el('strong', { text: moy === null ? '–' : `${fr(moy)} ${m.unite}` })),
-          el('div', {}, el('span', { text: 'Repère du plan' }), el('strong', { text: `${fr(cible)} ${m.unite}` }))),
-        el('p', { class: 'discret espace', text: (r === null ? '' : `Sur 3 semaines : ${fr(r, 2)} ${m.unite} par semaine. `) + conseil(o, r, d) })));
-    }
-    const quotidiennes = plan.mesures.filter((m) => m.quotidien);
-    if (quotidiennes.length) blocs.push(carte(el('h2', { text: 'Mesures du jour' }), ...quotidiennes.map((m) => formulaireMesure(m))));
-
-    blocs.push(carteRepasDuJour());
-
-    const p = effectif(prog(), etat.reports, d), sem = semaineDe(prog(), d), fait = etat.journal.filter((e) => e.date === d);
-    const c = carte(el('p', { class: 'discret', text: JOURS[new Date().getDay()] + (sem ? `, semaine ${sem}` : '') }));
-    if (p && p.avant) c.append(el('h2', { text: `Le programme commence le ${dateCourte(prog().debut)}` }));
-    else if (p && p.fin) c.append(el('h2', { text: 'Le programme est terminé' }), el('p', { text: 'Demande la suite à Claude, puis importe le nouveau plan dans l’onglet Plus.' }));
-    else if (!p) c.append(el('h2', { text: 'Repos' }), el('p', { text: plan.repos || '' }));
-    else if (p.reporteAu) c.append(el('h2', { text: 'Repos' }), el('p', { text: point(`Séance reportée à ${nomJour(p.reporteAu)}`) }),
-      el('button', { class: 'large secondaire', type: 'button', text: 'Annuler le report', onclick: () => { delete etat.reports[d]; enregistrer(); afficher(); } }));
-    else c.append(el('h2', { text: p.seance.nom + (p.option ? ' (en option)' : '') }), el('p', { text: p.seance.consigne || '' }),
-      el('button', { class: 'large', type: 'button', text: etat.enCours ? 'Reprendre la séance' : 'Commencer la séance', onclick: () => { if (!etat.enCours) demarrer(p.id); aller('seance'); } }));
-    if (p && p.reportDe) c.append(el('p', { class: 'discret', text: point(`Séance reportée de ${nomJour(p.reportDe)}`) }));
-    const libre = p && p.id && !p.option && !p.reportDe && !fait.length && !etat.enCours ? prochainJourLibre(prog(), etat.reports, d) : null;
-    if (libre) c.append(el('button', { class: 'large secondaire', type: 'button', text: `Reporter à ${nomJour(libre)}`, onclick: () => { etat.reports[d] = libre; enregistrer(); message(point(`Séance reportée à ${nomJour(libre)}`)); afficher(); } }));
-    if (fait.length) c.append(el('p', { class: 'pastille bien espace', text: `Fait aujourd’hui : ${fait.map((e) => e.nom).join(', ')}` }));
-    if (sem) {
-      const lundi = jour(d) - ((jourSemaine(d) + 6) % 7);
-      let prevues = 0, faites = 0;
-      for (let i = 0; i < 7; i++) { const k = iso(lundi + i), q = effectif(prog(), etat.reports, k); if (q && q.id && !q.option) prevues++; faites += seancesFaites(plan, etat.journal, k, k); }
-      c.append(el('p', { class: 'discret espace', text: `Cette semaine : ${faites} séance${faites > 1 ? 's' : ''} faite${faites > 1 ? 's' : ''} sur ${prevues} prévue${prevues > 1 ? 's' : ''}.` }));
-    }
-    for (const b of plan.objectifs_seances || []) {
-      if (sem < b.semaines[0] || sem > b.semaines[1]) continue;
-      const n = seancesFaites(plan, etat.journal, iso(jour(plan.debut) + 7 * (b.semaines[0] - 1)), d);
-      c.append(el('p', { text: `Semaines ${b.semaines[0]} à ${b.semaines[1]} : ${n} séance${n > 1 ? 's' : ''} faite${n > 1 ? 's' : ''}, objectif ${b.cible}.` }));
-    }
-    blocs.splice(1, 0, c);
-    return blocs;
+  // Ce qui s'est passé ou se passera un jour donné.
+  function infoJour(d) {
+    const p = effectif(prog(), etat.reports, d), faits = etat.journal.filter((e) => e.date === d), t = auj();
+    if (faits.length) return { p, faits, ic: 'fait', mot: 'Faite', couleur: 'reussi', nom: faits.map((e) => e.nom).join(', ') };
+    if (p && p.reporteAu) return { p, faits, ic: 'repos', mot: 'Repos', couleur: 'second', nom: `Séance reportée à ${nomJour(p.reporteAu)}` };
+    if (!p || !p.id) return { p, faits, ic: d === t ? 'encours' : 'repos', mot: d === t ? 'Aujourd’hui' : 'Repos', couleur: d === t ? 'texte' : 'second', nom: p && p.avant ? 'Avant le programme' : 'Repos' };
+    const nom = p.seance.nom + (p.option ? ', en option' : '');
+    if (d === t) return { p, faits, ic: 'encours', mot: 'Aujourd’hui', couleur: 'lien', nom };
+    return d < t ? { p, faits, ic: 'retirer', mot: p.option ? 'Passée' : 'Non faite', couleur: 'second', nom } : { p, faits, ic: 'avenir', mot: 'Prévue', couleur: 'second', nom };
   }
-
-  function formulaireMesure(m, apres) {
-    const d = auj(), actuel = (etat.mesures[m.id] || {})[d];
-    const input = el('input', { id: 'mesure-' + m.id, inputmode: 'decimal', autocomplete: 'off', value: actuel === undefined ? '' : String(actuel).replace('.', ',') });
-    return el('form', { onsubmit: (e) => {
-      e.preventDefault();
-      const v = nombre(input.value, 0, 100000);
-      if (v === null) { message(`Saisis un nombre pour ${m.nom.toLowerCase()}.`, true); return; }
-      (etat.mesures[m.id] = etat.mesures[m.id] || {})[d] = v;
-      if (enregistrer()) message(`${m.nom} enregistré.`);
-      if (apres) apres(); else afficher();
-    } }, champ(`${m.nom}${m.unite ? ' en ' + m.unite : ''}`, input), el('button', { type: 'submit', text: 'Enregistrer' }));
+  // Semaine affichée : celle du jour, ou la première du programme s'il n'a pas commencé.
+  function semaine() {
+    const d = auj(), ref = semaineDe(prog(), d) ? d : prog().debut, lundi = jour(ref) - ((jourSemaine(ref) + 6) % 7);
+    const jours = [0, 1, 2, 3, 4, 5, 6].map((i) => iso(lundi + i));
+    let prevues = 0;
+    for (const k of jours) { const q = effectif(prog(), etat.reports, k); if (q && q.id && !q.option) prevues++; }
+    return { jours, numero: semaineDe(prog(), ref), prevues, faites: seancesFaites(plan, etat.journal, jours[0], jours[6]) };
   }
-
-  // ----- Séance -----
-  function demarrer(id) { etat.enCours = { id, date: auj(), valeurs: {} }; enregistrer(); }
-  function saisie(cle, props) {
-    const c = etat.enCours;
-    return el('input', Object.assign({ id: 'c-' + cle, autocomplete: 'off', value: c.valeurs[cle] === undefined ? '' : c.valeurs[cle], oninput: (e) => { c.valeurs[cle] = e.target.value; enregistrer(); } }, props));
-  }
-  function lancerRepos(secondes, sortie) {
-    clearInterval(minuteur);
-    let reste = secondes;
-    const tic = () => {
-      sortie.textContent = reste > 0 ? `Repos : ${reste} s` : 'Repos terminé';
-      if (reste <= 0) { clearInterval(minuteur); if (navigator.vibrate) navigator.vibrate([200, 100, 200]); }
-      reste--;
-    };
-    tic();
-    minuteur = setInterval(tic, 1000);
-  }
-
-  function vueSeance() {
-    const c = etat.enCours;
-    if (!c || !plan.seances[c.id]) {
-      const select = el('select', { id: 'choix-seance' }, ...Object.entries(plan.seances).map(([id, s]) => el('option', { value: id, text: s.nom + (s.type === 'musculation' ? ` (${s.exercices.length} exercices)` : '') })));
-      const p = effectif(prog(), etat.reports, auj());
-      if (p && p.id) select.value = p.id;
-      return [el('h1', { text: 'Séance' }), carte(el('p', { class: 'discret', text: 'Aucune séance en cours. Choisis celle que tu veux faire.' }),
-        el('form', { onsubmit: (e) => { e.preventDefault(); demarrer(select.value); afficher(); } }, champ('Séance', select), el('button', { type: 'submit', text: 'Commencer' })))];
-    }
-    const s = plan.seances[c.id], blocs = [el('h1', { text: s.nom })];
-    if (s.consigne) blocs.push(carte(el('p', { text: s.consigne })));
-    if (s.type === 'musculation') {
-      const sortie = el('p', { class: 'minuteur', role: 'status', text: '' });
-      blocs.push(sortie);
-      for (const e of emplacements(c, s)) {
-        // L'emplacement garde l'identifiant prévu (e.id) ; l'exercice réellement fait peut être un remplacement.
-        const choix = [e.id].concat(nomExo(e.id).remplacements || []), fait = c.valeurs[`r-${e.id}`] || e.id;
-        const x = nomExo(fait), avant = dernierePerf(etat.journal, fait, null), conseille = chargeConseillee(e, avant, x.pas);
-        const lignes = [];
-        const nb = Math.max(e.series, +(c.valeurs[`n-${e.id}`] || 0));
-        for (let i = 0; i < nb; i++) {
-          const kgDefaut = conseille ? conseille.kg : avant && avant.series[Math.min(i, avant.series.length - 1)].kg;
-          if (c.valeurs[`${e.id}-${i}-kg`] === undefined && kgDefaut) c.valeurs[`${e.id}-${i}-kg`] = String(kgDefaut).replace('.', ',');
-          lignes.push(el('div', { class: 'serie' }, el('span', { text: `Série ${i + 1}` }),
-            saisie(`${e.id}-${i}-kg`, { inputmode: 'decimal', placeholder: 'kg', 'aria-label': `${x.nom}, série ${i + 1}, charge en kg` }),
-            saisie(`${e.id}-${i}-reps`, { inputmode: 'numeric', placeholder: 'rép.', 'aria-label': `${x.nom}, série ${i + 1}, répétitions` })));
-        }
-        blocs.push(carte(el('h2', { text: x.nom }),
-          el('p', { class: 'discret', text: `${e.series} série${e.series > 1 ? 's' : ''} de ${e.reps}.` + (x.consigne ? ' ' + x.consigne : '') }),
-          el('p', { class: 'discret', text: avant ? `Dernière fois (${dateCourte(avant.date)}) : ${avant.series.map((q) => `${q.kg ? fr(q.kg) + ' kg × ' : ''}${q.reps}`).join(', ')}` : 'Première fois : commence léger.' }),
-          conseille ? el('p', { class: 'pastille bien', text: `Aujourd’hui : ${fr(conseille.kg, 2)} kg. ${conseille.raison}` }) : null,
-          ...lignes,
-          el('div', { class: 'rangee' },
-            choix.length > 1 ? el('button', { class: 'secondaire', type: 'button', text: 'Remplacer l’exercice', onclick: () => {
-              c.valeurs[`r-${e.id}`] = choix[(choix.indexOf(fait) + 1) % choix.length];
-              for (let i = 0; i < nb; i++) delete c.valeurs[`${e.id}-${i}-kg`];
-              enregistrer(); afficher();
-            } }) : null,
-            el('button', { class: 'secondaire', type: 'button', text: 'Ajouter une série', onclick: () => { c.valeurs[`n-${e.id}`] = nb + 1; enregistrer(); afficher(); } }),
-            el('button', { class: 'secondaire', type: 'button', text: `Repos ${s.repos || 90} s`, onclick: () => lancerRepos(s.repos || 90, sortie) }))));
-      }
-      blocs.push(el('button', { class: 'large secondaire', type: 'button', text: 'Ajouter un exercice de la bibliothèque', onclick: () => { fiche = null; aller('biblio'); } }));
-    } else {
-      const a = (plan.activites || []).find((q) => q.id === s.activite);
-      blocs.push(s.type === 'routine' ? carte(...s.elements.map((e, i) => el('label', { class: 'coche' },
-        el('input', { type: 'checkbox', id: `c-e-${i}`, checked: !!c.valeurs[`e-${i}`], onchange: (ev) => { c.valeurs[`e-${i}`] = ev.target.checked; enregistrer(); } }),
-        el('span', {}, el('strong', { text: e.nom }), e.dose ? ` ${e.dose}` : '')))) : carte(el('h2', { text: a.nom }), el('div', { class: 'grille' }, ...a.champs.map((f) => champ(`${f.nom}${f.unite ? ' en ' + f.unite : ''}`, saisie('f-' + f.id, { inputmode: 'decimal' }))))));
-    }
-    blocs.push(carte(el('h2', { text: 'Bilan' }),
-      el('div', { class: 'grille' },
-        champ('Effort ressenti, de 1 à 10', saisie('effort', { inputmode: 'numeric' })),
-        champ('Note libre', saisie('note', {}))),
-      el('button', { class: 'large', type: 'button', text: 'Terminer et enregistrer', onclick: terminer }),
-      el('button', { class: 'large secondaire', type: 'button', text: 'Abandonner cette séance', onclick: (ev) => {
-        if (ev.target.dataset.sur) { etat.enCours = null; enregistrer(); clearInterval(minuteur); aller('jour'); }
-        else { ev.target.dataset.sur = '1'; ev.target.textContent = 'Appuie encore pour confirmer l’abandon'; }
-      } })));
-    return blocs;
-  }
-
-  function terminer() {
+  // Les exercices s'ouvrent sur un aperçu ; une activité ou une routine s'ouvre directement.
+  const ouvrirSeance = (id) => aller(plan.seances[id].type === 'musculation' ? 'apercu' : 'faire', { id });
+  function reprendre() {
     const c = etat.enCours, s = plan.seances[c.id];
-    const entree = { date: c.date, seance: c.id, nom: s.nom, type: s.type };
-    if (s.type === 'musculation') {
-      entree.series = [];
-      for (const e of emplacements(c, s)) {
-        const nb = Math.max(e.series, +(c.valeurs[`n-${e.id}`] || 0));
-        for (let i = 0; i < nb; i++) {
-          const reps = nombre(c.valeurs[`${e.id}-${i}-reps`], 1, 10000), kg = nombre(c.valeurs[`${e.id}-${i}-kg`], 0, 1000);
-          if (reps !== null) entree.series.push({ ex: c.valeurs[`r-${e.id}`] || e.id, kg: kg || 0, reps });
-        }
-      }
-      if (!entree.series.length) { message('Saisis au moins une série avec ses répétitions.', true); return; }
-    } else {
-      if (s.type === 'routine') {
-        entree.total = s.elements.length;
-        entree.faits = s.elements.filter((e, i) => c.valeurs[`e-${i}`]).length;
-        if (!entree.faits) { message('Coche au moins un élément.', true); return; }
-      }
-      entree.activite = s.activite;
-      entree.champs = {};
-      for (const f of (plan.activites.find((q) => q.id === s.activite) || { champs: [] }).champs) { const v = nombre(c.valeurs['f-' + f.id], 0, 1000000); if (v !== null) entree.champs[f.id] = v; }
-      if (s.type !== 'routine' && !Object.keys(entree.champs).length) { message('Saisis au moins une valeur, par exemple la durée.', true); return; }
-    }
-    const effort = nombre(c.valeurs.effort, 1, 10);
-    if (effort !== null) entree.effort = effort;
-    if (c.valeurs.note) entree.note = String(c.valeurs.note).slice(0, 300);
-    const battus = [...new Set((entree.series || []).map((q) => q.ex))].filter((id) => {
-      const ancien = record(etat.journal, id), nouveau = record([entree], id);
-      return ancien && nouveau && nouveau.kg > ancien.kg;
-    }).map((id) => nomExo(id).nom);
-    etat.journal.push(entree);
-    etat.journal.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
-    etat.enCours = null;
-    clearInterval(minuteur);
-    if (enregistrer()) message('Séance enregistrée.' + (battus.length ? ` Nouveau record : ${battus.join(', ')}.` : ''));
-    aller('jour');
+    ouvrirSeance(c.id);
+    if (s.type === 'musculation') { const k = emplacements(c, s).findIndex((e) => !serieFaite(c, e)); if (k >= 0) aller('serie', { k }); }
   }
 
-  // ----- Suivi -----
-  function courbe(valeurs, objectif, lisser) {
-    const ns = 'http://www.w3.org/2000/svg', L = 340, H = 220, g = 36, dr = 10, ht = 12, bs = 24;
-    const svg = document.createElementNS(ns, 'svg');
-    svg.setAttribute('viewBox', `0 0 ${L} ${H}`);
-    svg.setAttribute('role', 'img');
-    svg.setAttribute('aria-label', 'Courbe des mesures');
-    const dates = Object.keys(valeurs).sort();
-    const jalons = objectif ? objectif.jalons : null;
-    const tous = dates.map((d) => valeurs[d]).concat(jalons ? jalons.map((j) => j[1]) : [], objectif && objectif.zone ? objectif.zone : []);
-    if (!tous.length) return el('p', { class: 'discret', text: 'Aucune mesure pour l’instant.' });
-    let bas = Math.min(...tous), haut = Math.max(...tous);
-    const marge = (haut - bas) * 0.1 || 1; bas -= marge; haut += marge;
-    const d0 = jalons ? Math.min(jour(jalons[0][0]), jour(dates[0] || jalons[0][0])) : jour(dates[0]);
-    const d1 = jalons ? jour(jalons[jalons.length - 1][0]) : Math.max(jour(dates[dates.length - 1]), d0 + 28);
-    const x = (d) => g + Math.min(1, Math.max(0, (d - d0) / (d1 - d0))) * (L - g - dr), y = (v) => ht + (haut - v) / (haut - bas) * (H - ht - bs);
-    const trace = (nom, attrs, texte) => { const e = document.createElementNS(ns, nom); for (const k in attrs) e.setAttribute(k, attrs[k]); if (texte !== undefined) e.textContent = texte; svg.appendChild(e); };
-    if (objectif && objectif.zone) trace('rect', { x: g, y: y(objectif.zone[1]), width: L - g - dr, height: y(objectif.zone[0]) - y(objectif.zone[1]), class: 'zone' });
-    for (let i = 0; i <= 4; i++) { const v = bas + (haut - bas) * i / 4; trace('line', { x1: g, x2: L - dr, y1: y(v), y2: y(v), class: 'grille-svg' }); trace('text', { x: g - 6, y: y(v) + 4, 'text-anchor': 'end', class: 'axe' }, fr(v, haut - bas < 8 ? 1 : 0)); }
-    trace('text', { x: g, y: H - 6, class: 'axe' }, dateCourte(iso(d0)));
-    trace('text', { x: L - dr, y: H - 6, 'text-anchor': 'end', class: 'axe' }, dateCourte(iso(d1)));
-    if (jalons) trace('polyline', { points: jalons.map(([d, v]) => `${x(jour(d)).toFixed(1)},${y(v).toFixed(1)}`).join(' '), class: 'trait-plan' });
-    for (const d of dates) trace('circle', { cx: x(jour(d)), cy: y(valeurs[d]), r: 2.2, class: 'point' });
+  function ecranJour() {
+    const d = auj(), sem = semaine(), info = infoJour(d), p = info.p, blocs = [], c = etat.enCours && plan.seances[etat.enCours.id] ? etat.enCours : null;
+    const date = note(maj(nomJour(d)) + (p && p.avant ? '' : `, semaine ${semaineDe(prog(), d)}`));
+    const enRepos = (nom, texte) => [date, el('div', { class: 'c-mot' }, icone('repos'), titre(nom)), texte ? corps(point(texte)) : null];
+    if (c) blocs.push(bloc(date, pastille('encours', 'encours', 'Séance en cours'), titre(plan.seances[c.id].nom), c.date !== d ? corps(`Commencée ${ilYA(c.date)}.`) : null, bouton('Reprendre la séance', '', 'demarrer', reprendre)));
+    else if (info.faits.length) blocs.push(bloc(date, pastille('reussi', 'fait', 'Séance faite'), titre(info.nom)));
+    else if (p && p.avant) blocs.push(bloc(date, titre('Le programme commence bientôt'), corps(`Première semaine à partir du ${nomJour(prog().debut)}.`)));
+    else if (p && p.fin) blocs.push(bloc(date, titre('Le programme est terminé'), corps('Demande la suite à Claude, puis colle le nouveau plan dans Réglages.')));
+    else if (p && p.reporteAu) blocs.push(bloc(...enRepos('Repos', `Séance reportée à ${nomJour(p.reporteAu)}`), bouton('Annuler le report', 'second', 'annuler', () => agir('Report annulé', () => { delete etat.reports[d]; }))));
+    else if (!p || p.option) blocs.push(bloc(...enRepos('Repos', plan.repos), p ? liste(ligne('etirement', p.seance.nom, 'En option', () => ouvrirSeance(p.id))) : null));
+    else blocs.push(bloc(date, titre(p.seance.nom), corps(resumeSeance(p.seance)), p.reportDe ? note(`Reportée de ${nomJour(p.reportDe)}.`) : null, bouton('Commencer la séance', '', 'demarrer', () => ouvrirSeance(p.id))));
+
+    const bande = el('ul', { class: 'c-semaine' }, ...sem.jours.map((k) => {
+      const q = infoJour(k), nomJ = JOURS[jourSemaine(k)];
+      return el('li', { class: k === d ? 'jour' : '' }, el('span', { class: 'libelle', text: nomJ.charAt(0).toUpperCase() }), el('span', { class: k === d && !q.faits.length ? '' : `c-${q.couleur}`, role: 'img', 'aria-label': `${nomJ} : ${q.mot.toLowerCase()}` }, icone(q.ic)));
+    }));
+    blocs.push(bloc(entre(val(p && p.avant ? 'Première semaine' : 'Cette semaine'), val(`${pluriel(sem.faites, 'séance')} sur ${sem.prevues}`)), bande,
+      liste(ligne('reporter', 'Voir la semaine ou reporter', '', () => aller('semaine')), ligne('ajouter', 'Faire une autre séance', '', () => aller('seances')))));
+
+    const quotidiennes = plan.mesures.filter((m) => m.quotidien), t = totalRepas(etat.repas, d), cible = plan.nutrition || {};
+    blocs.push(bloc(liste(
+      ...quotidiennes.map((m) => { const v = (etat.mesures[m.id] || {})[d]; return ligne('progres', m.nom, v === undefined ? 'Pas encore noté aujourd’hui' : `${unite(v, m.unite, 2)} aujourd’hui`, () => aller('noter', { id: m.id })); }),
+      quotidiennes.length ? null : ligne('progres', 'Mesures', '', () => aller('mesures')),
+      ligne('repas', 'Repas', !t.repas ? 'Aucun repas noté' : t.attente === t.repas ? 'À chiffrer' : `${fr(t.kcal, 0)}${cible.kcal ? ` sur ${fr(cible.kcal, 0)}` : ''}${INSEC}kcal` + (t.attente ? `, ${t.attente} à chiffrer` : ''), () => aller('repas', { date: d })))));
+    return { titre: 'Aujourd’hui', contenu: blocs };
+  }
+
+  function ecranSemaine() {
+    const d = auj(), sem = semaine(), contenu = [], barre = [];
+    for (const b of plan.objectifs_seances || []) {
+      if (sem.numero < b.semaines[0] || sem.numero > b.semaines[1]) continue;
+      const n = seancesFaites(plan, etat.journal, iso(jour(plan.debut) + 7 * (b.semaines[0] - 1)), d);
+      contenu.push(bloc(progression(`Semaines ${b.semaines[0]} à ${b.semaines[1]}`, `${n} séance${n > 1 ? 's' : ''} sur ${b.cible}`, n / b.cible)));
+    }
+    contenu.push(bloc(liste(...sem.jours.map((k) => {
+      const q = infoJour(k);
+      return ligne('', maj(nomJour(k)), q.nom, q.p && q.p.id && !q.faits.length ? () => ouvrirSeance(q.p.id) : null, mot(q.ic, q.mot, q.couleur));
+    }))));
+    const p = effectif(prog(), etat.reports, d), fait = etat.journal.some((e) => e.date === d);
+    const libre = p && p.id && !p.option && !p.reportDe && !fait && !etat.enCours ? prochainJourLibre(prog(), etat.reports, d) : null;
+    if (libre) barre.push(bouton(`Reporter ${p.seance.nom} à ${dateFr(libre, { weekday: 'long' })}`, 'second', 'reporter', () => agir(`Séance reportée à ${nomJour(libre)}`, () => { etat.reports[d] = libre; })));
+    if (p && p.reporteAu) barre.push(bouton('Annuler le report', 'second', 'annuler', () => agir('Report annulé', () => { delete etat.reports[d]; })));
+    return { titre: `Semaine ${sem.numero}`, contenu, barre };
+  }
+
+  function ecranSeances() {
+    const cette = [...new Set(semaine().jours.map((k) => { const q = effectif(prog(), etat.reports, k); return q && q.id; }).filter(Boolean))];
+    const autres = Object.keys(plan.seances).filter((id) => !cette.includes(id)).sort((a, b) => !!plan.seances[b].compte - !!plan.seances[a].compte);
+    const lignes = (ids) => bloc(liste(...ids.map((id) => ligne({ musculation: 'force', activite: 'cardio', routine: 'etirement' }[plan.seances[id].type], plan.seances[id].nom, resumeSeance(plan.seances[id]), () => ouvrirSeance(id)))));
+    return { titre: 'Choisir une séance', contenu: [cette.length ? titre('Cette semaine') : null, cette.length ? lignes(cette) : null, autres.length ? titre('Les autres') : null, autres.length ? lignes(autres) : null] };
+  }
+
+  // ----- Mesures -----
+  function ecranNoter({ id, date }) {
+    const m = nomMesure(id), d = date || auj(), actuel = (etat.mesures[id] || {})[d], avant = derniere(id, d), o = objectifDe(id);
+    const depart = actuel !== undefined ? actuel : avant ? avant.v : undefined;
+    const r = reglage(m.nom + (m.unite ? ` en ${m.unite}` : ''), depart, { pas: pasMesure(m), effort: true, depart: o ? Math.round(interpole(o.jalons, d) * 10) / 10 : undefined });
+    const autres = m.quotidien && !date ? plan.mesures.filter((x) => x.id !== id) : [];
+    return { titre: m.nom, contenu: [
+      bloc(date ? note(maj(nomJour(date))) : null, r, avant ? note(`${maj(ilYA(avant.date))} : ${unite(avant.v, m.unite, 2)}.`) : null, m.consigne ? note(m.consigne) : null),
+      autres.length ? titre('Autres mesures') : null,
+      autres.length ? bloc(liste(...autres.map(ligneMesure))) : null,
+      !autres.length && pile.length > 1 && pile[pile.length - 2].vue !== 'mesure' ? bloc(liste(ligne('progres', 'Voir la courbe', '', () => aller('mesure', { id })))) : null,
+      date ? bouton('Effacer cette mesure', 'danger', 'supprimer', () => agir('Mesure effacée', () => { delete etat.mesures[id][d]; }, revenir)) : null,
+    ], barre: [bouton('Enregistrer la mesure', '', 'coche', () => {
+      const v = r.lire(0.01, 100000, 'Saisis un nombre plus grand que zéro.');
+      if (v !== null) agir(`Enregistré : ${unite(v, m.unite, 2)}`, () => { (etat.mesures[id] = etat.mesures[id] || {})[d] = v; }, revenir);
+    })] };
+  }
+  const ligneMesure = (m) => { const x = derniere(m.id); return ligne('', m.nom, x ? maj(ilYA(x.date)) : 'Pas encore notée', () => aller('noter', { id: m.id }), x ? val(unite(x.v, m.unite, 2)) : null); };
+  const ecranMesures = () => ({ titre: 'Mesures', contenu: [bloc(liste(...plan.mesures.map((m) => { const x = derniere(m.id); return ligne('', m.nom, x ? maj(ilYA(x.date)) : 'Pas encore notée', () => aller('mesure', { id: m.id }), x ? val(unite(x.v, m.unite, 2)) : null); })))] });
+
+  const etatDuRythme = (o, d) => {
+    const r = rythme(etat.mesures[o.mesure] || {}, d, o.jalons, (o.rythme || {}).mesures_min), sens = etatRythme(o, r, d);
+    return { r, texte: conseil(o, r, d), pastille: { bon: () => pastille('reussi', 'fait', 'Rythme dans la cible'), rapide: () => pastille('attention', 'attention', 'Rythme rapide'), lent: () => pastille('', 'info', 'Rythme lent'), attente: () => pastille('', 'avenir', 'Rythme à venir') }[sens]() };
+  };
+  function ecranMesure({ id }) {
+    const m = nomMesure(id), valeurs = etat.mesures[id] || {}, o = objectifDe(id), dates = Object.keys(valeurs).sort(), der = dates[dates.length - 1], blocs = [];
+    if (!der) blocs.push(bloc(titre('Aucune mesure'), corps('La courbe apparaît dès la première mesure.')));
+    if (der || o) blocs.push(bloc(
+      der ? entre(note(dateCourte(der) + (m.quotidien ? ', moyenne sur 7 jours' : '')), el('span', { class: 'chiffre-saisie', text: unite(m.quotidien ? moyenne7(valeurs, der) : valeurs[der], m.unite) })) : null,
+      courbe(valeurs, o, !!m.quotidien, m.nom), o ? legende(!!o.zone) : null,
+      o && o.zone ? note(`Zone visée : ${fr(o.zone[0])} à ${unite(o.zone[1], m.unite)}.`) : null));
+    if (o && o.rythme) { const e = etatDuRythme(o, auj()); blocs.push(bloc(e.pastille, e.r === null ? null : val(`${unite(e.r, m.unite, 2)} par semaine, sur 3 semaines`), corps(e.texte))); }
+    if (der) blocs.push(bloc(titre('Dernières mesures'), liste(...dates.slice(-14).reverse().map((d) => ligne('', dateCourte(d), '', () => aller('noter', { id, date: d }), val(unite(valeurs[d], m.unite, 2)))))));
+    return { titre: m.nom, contenu: blocs, barre: [bouton('Noter une mesure', '', 'ajouter', () => aller('noter', { id }))] };
+  }
+
+  // Courbe : mesures en trait plein, plan en pointillé, zone visée en fond.
+  function courbe(valeurs, objectif, lisser, nom) {
+    const L = 326, H = 200, g = 56, dr = 8, ht = 16, bs = 42, dates = Object.keys(valeurs).sort(), jalons = objectif ? objectif.jalons : null;
+    const svg = document.createElementNS(NS, 'svg');
+    const trace = (balise, attrs, texte) => { const e = document.createElementNS(NS, balise); for (const k in attrs) e.setAttribute(k, attrs[k]); if (texte !== undefined) e.textContent = texte; svg.appendChild(e); };
+    const lue = (d) => (lisser ? moyenne7(valeurs, d) : valeurs[d]);
+    const tous = dates.map(lue).concat(jalons ? jalons.map((j) => j[1]) : [], objectif && objectif.zone ? objectif.zone : []);
+    const t = graduations(Math.min(...tous), Math.max(...tous)), bas = t[0], haut = t[t.length - 1];
+    const d0 = Math.min(...[jalons && jalons[0][0], dates[0]].filter(Boolean).map(jour)), d1 = Math.max(d0 + 28, ...[jalons && jalons[jalons.length - 1][0], dates[dates.length - 1]].filter(Boolean).map(jour));
+    const x = (d) => g + (jour(d) - d0) / (d1 - d0) * (L - g - dr), y = (v) => ht + (haut - v) / (haut - bas) * (H - ht - bs);
+    const chemin = (pts) => pts.map(([d, v], i) => `${i ? 'L' : 'M'}${x(d).toFixed(1)} ${y(v).toFixed(1)}`).join('');
+    for (const [k, v] of Object.entries({ class: 'c-courbe', viewBox: `0 0 ${L} ${H}`, role: 'img', 'aria-label': `${nom} du ${dateCourte(iso(d0))} au ${dateCourte(iso(d1))}` + (dates.length ? `, dernière valeur ${fr(lue(dates[dates.length - 1]))}` : '') })) svg.setAttribute(k, v);
+    if (objectif && objectif.zone) trace('rect', { x: g, y: y(objectif.zone[1]), width: L - g - dr, height: y(objectif.zone[0]) - y(objectif.zone[1]), fill: 'var(--reussi-doux)' });
+    for (const v of t) { trace('line', { x1: g, x2: L - dr, y1: y(v), y2: y(v), stroke: 'var(--trait)' }); trace('text', { x: g - 12, y: y(v) + 6, 'text-anchor': 'end' }, fr(v, 2)); }
+    const memeAn = iso(d0).slice(0, 4) === iso(d1).slice(0, 4), borne = (n) => dateFr(iso(n), d1 - d0 > 100 ? (memeAn ? { month: 'short' } : { month: 'short', year: 'numeric' }) : { day: 'numeric', month: 'short' });
+    trace('text', { x: g, y: H - 14 }, borne(d0)); trace('text', { x: L - dr, y: H - 14, 'text-anchor': 'end' }, borne(d1));
+    if (jalons) trace('path', { d: chemin(jalons), fill: 'none', stroke: 'var(--texte-second)', 'stroke-width': 2, 'stroke-dasharray': '2 6', 'stroke-linecap': 'round' });
     if (dates.length) {
-      const val = (d) => (lisser ? moyenne7(valeurs, d) : valeurs[d]);
-      trace('polyline', { points: dates.map((d) => `${x(jour(d)).toFixed(1)},${y(val(d)).toFixed(1)}`).join(' '), class: 'trait-moyenne' });
+      trace('path', { d: chemin(dates.map((d) => [d, lue(d)])), fill: 'none', stroke: 'var(--texte)', 'stroke-width': 3, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' });
       const der = dates[dates.length - 1];
-      trace('circle', { cx: x(jour(der)), cy: y(val(der)), r: 4.5, class: 'dernier' });
+      trace('circle', { cx: x(der), cy: y(lue(der)), r: 7, fill: 'var(--texte)', stroke: 'var(--surface)', 'stroke-width': 2 });
     }
     return svg;
   }
+  function legende(zone) {
+    const un = (texte, balise, attrs) => { const s = document.createElementNS(NS, 'svg'), e = document.createElementNS(NS, balise); s.setAttribute('viewBox', '0 0 32 16'); s.setAttribute('aria-hidden', 'true'); for (const k in attrs) e.setAttribute(k, attrs[k]); s.append(e); return el('span', { class: 'c-mot' }, s, texte); };
+    return el('div', { class: 'c-legende note' }, un('Mesures', 'path', { d: 'M2 8H30', stroke: 'var(--texte)', 'stroke-width': 3 }), un('Plan', 'path', { d: 'M2 8H30', stroke: 'var(--texte-second)', 'stroke-width': 2, 'stroke-dasharray': '2 6', 'stroke-linecap': 'round' }),
+      zone ? un('Zone visée', 'rect', { x: 0.5, y: 0.5, width: 31, height: 15, fill: 'var(--reussi-doux)', stroke: 'var(--reussi)' }) : null);
+  }
 
-  function vueSuivi() {
-    const blocs = [el('h1', { text: 'Suivi' })];
-    // Mesures
-    if (!mesureSuivie || !plan.mesures.some((m) => m.id === mesureSuivie)) mesureSuivie = plan.mesures[0].id;
-    const m = nomMesure(mesureSuivie), valeurs = etat.mesures[m.id] || {}, objectif = (plan.objectifs || []).find((o) => o.mesure === m.id);
-    const choix = el('select', { id: 'choix-mesure', onchange: (e) => { mesureSuivie = e.target.value; afficher(); } }, ...plan.mesures.map((q) => el('option', { value: q.id, text: q.nom })));
-    choix.value = m.id;
-    const dernieres = Object.keys(valeurs).sort().reverse().slice(0, 6);
-    blocs.push(carte(el('h2', { text: 'Mesures' }), champ('Mesure affichée', choix), courbe(valeurs, objectif, !!m.quotidien),
-      objectif ? el('p', { class: 'legende', text: '━ tes mesures   ┄ le plan' + (objectif.zone ? `   ▒ zone visée, ${fr(objectif.zone[0])} à ${fr(objectif.zone[1])} ${m.unite}` : '') }) : null,
-      formulaireMesure(m),
-      el('ul', { class: 'liste' }, ...dernieres.map((d) => el('li', {}, el('span', { text: dateCourte(d) }), el('span', { text: `${fr(valeurs[d])} ${m.unite}` }))))));
+  // ----- Repas -----
+  const totalLignes = (r, cle_) => (r.lignes || []).reduce((s, l) => s + (l[cle_] || 0), 0);
+  const trouverRepas = (id) => etat.repas.find((r) => r.id === id);
+  function ecranRepas({ date }) {
+    const d = date || auj(), t = totalRepas(etat.repas, d), c = plan.nutrition || {}, duJour = etat.repas.filter((r) => r.date === d).reverse();
+    const texte = saisieTexte('Ce que tu as mangé', 'Une demi-baguette, 100 g de jambon…', '', null, true);
+    const ligneTotal = (nom, v, cible, u) => (cible ? progression(nom, `${fr(v, 0)} sur ${unite(cible, u, 0)}`, v / cible, 'neutre') : entre(val(nom), val(unite(v, u, 0))));
+    return { titre: d === auj() ? 'Repas' : maj(nomJour(d)), contenu: [
+      duJour.length || c.kcal ? bloc(ligneTotal('Calories', t.kcal, c.kcal, 'kcal'), ligneTotal('Protéines', t.proteines, c.proteines, 'g')) : null,
+      bloc(texte, note('Le micro du clavier permet de dicter.'), bouton('Noter ce repas', '', 'ajouter', () => {
+        const x = texte.saisie.value.trim();
+        if (!x) { message('Décris ton repas d’abord.', 'alerte'); return; }
+        agir('Repas noté', () => { etat.repas.push({ id: 'r' + Date.now().toString(36), date: d, texte: x.slice(0, 1000), lignes: null }); });
+      })),
+      duJour.length ? bloc(liste(...duJour.map((r) => ligne('', r.texte.length > 60 ? r.texte.slice(0, 57).trim() + '…' : r.texte, r.lignes ? `${unite(totalLignes(r, 'proteines'), 'g', 0)} de protéines` : '', () => aller(r.lignes ? 'repasDetail' : 'repasEnvoi', { id: r.id }), r.lignes ? val(unite(totalLignes(r, 'kcal'), 'kcal', 0)) : mot('attention', 'À chiffrer', 'attention'))))) : null,
+      d === auj() ? bouton('Voir les 7 derniers jours', 'discret', null, () => aller('repasSemaine')) : null,
+    ] };
+  }
+  const repasDisparu = () => ({ titre: 'Repas', contenu: [bloc(corps('Ce repas n’existe plus.'))] });
+  const supprimerRepas = (r) => bouton('Supprimer ce repas', 'danger', 'supprimer', () => agir('Repas supprimé', () => { etat.repas = etat.repas.filter((x) => x.id !== r.id); }, revenir));
+  function ecranRepasEnvoi({ id }) {
+    const r = trouverRepas(id);
+    if (!r) return repasDisparu();
+    const reponse = saisieTexte('Réponse de Claude', 'Colle la ligne reçue', '', null, true);
+    return { titre: 'Chiffrer le repas', contenu: [
+      bloc(corps(r.texte)),
+      bloc(el('p', { class: 'libelle', text: '1. Envoie le repas à Claude' }), bouton('Envoyer à Claude', '', 'lienexterne', async () => {
+        const m = messageRepas(r);
+        try { if (navigator.share) await navigator.share({ text: m }); else { await navigator.clipboard.writeText(m); message('Demande copiée. Colle-la dans Claude.'); } }
+        catch (e) { if (e.name !== 'AbortError') message('Le téléphone a refusé l’envoi. Réessaie.', 'alerte'); }
+      })),
+      bloc(el('p', { class: 'libelle', text: '2. Colle sa réponse ici' }), reponse, bouton('Valider la réponse', 'second', 'coche', () => {
+        const x = lireRepas(reponse.saisie.value);
+        if (x.erreur) { message(x.erreur, 'alerte'); return; }
+        const cible = trouverRepas(x.id) || r;
+        agir('Repas chiffré', () => { cible.lignes = x.lignes; }, () => remplacer('repasDetail', { id: cible.id }));
+      })),
+      bouton('Chiffrer à la main', 'discret', null, () => { r.lignes = [{ nom: 'Repas entier', quantite: '', kcal: 0, proteines: 0 }]; enregistrer(); remplacer('repasDetail', { id }); aller('repasLigne', { id, i: 0 }); }),
+      supprimerRepas(r),
+    ] };
+  }
+  function ecranRepasDetail({ id }) {
+    const r = trouverRepas(id);
+    if (!r || !r.lignes) return repasDisparu();
+    return { titre: 'Détail du repas', contenu: [
+      bloc(entre(cle(fr(totalLignes(r, 'kcal'), 0), 'kcal'), val(`${unite(totalLignes(r, 'proteines'), 'g', 0)} de protéines`)), corps(r.texte), note(`Estimation : compte 20 à 30${INSEC}% d’écart possible.`)),
+      r.lignes.length ? bloc(titre('Aliments'), note('Touche une ligne pour la corriger.'), liste(...r.lignes.map((l, i) => ligne('', l.nom, l.quantite, () => aller('repasLigne', { id, i }), val(unite(l.kcal, 'kcal', 0)))))) : null,
+      supprimerRepas(r),
+    ] };
+  }
+  function ecranRepasLigne({ id, i }) {
+    const r = trouverRepas(id), l = r && r.lignes && r.lignes[i];
+    if (!l) return repasDisparu();
+    const kcal = reglage('Calories en kcal', l.kcal, { pas: 10 }), prot = reglage('Protéines en g', l.proteines, { pas: 1 });
+    return { titre: l.nom, contenu: [bloc(l.quantite ? note(l.quantite) : null, kcal, prot),
+      r.lignes.length > 1 ? bouton('Retirer cet aliment', 'danger', 'supprimer', () => agir('Aliment retiré', () => { r.lignes.splice(i, 1); }, revenir)) : null],
+    barre: [bouton('Enregistrer la correction', '', 'coche', () => {
+      const a = kcal.lire(0, 5000, 'Saisis des calories entre 0 et 5 000.'); if (a === null) return;
+      const b = prot.lire(0, 500, 'Saisis des protéines entre 0 et 500 g.'); if (b === null) return;
+      agir('Correction enregistrée', () => { l.kcal = a; l.proteines = b; }, revenir);
+    })] };
+  }
+  function ecranRepasSemaine() {
+    const jours = [];
+    for (let i = 1; i <= 7; i++) { const d = iso(jour(auj()) - i); jours.push({ d, t: totalRepas(etat.repas, d) }); }
+    const pleins = jours.filter((x) => x.t.repas > x.t.attente), moyenne = (c) => pleins.reduce((s, x) => s + x.t[c], 0) / pleins.length;
+    return { titre: '7 derniers jours', contenu: [
+      pleins.length ? bloc(el('p', { class: 'libelle', text: 'En moyenne par jour noté' }), cle(fr(moyenne('kcal'), 0), 'kcal'), corps(`${unite(moyenne('proteines'), 'g', 0)} de protéines`)) : null,
+      bloc(liste(...jours.map(({ d, t }) => ligne('', maj(nomJour(d)), t.repas ? `${unite(t.proteines, 'g', 0)} de protéines` + (t.attente ? `, ${t.attente} à chiffrer` : '') : 'Rien de noté', () => aller('repas', { date: d }), t.repas ? val(unite(t.kcal, 'kcal', 0)) : null)))),
+    ] };
+  }
 
-    // Figures suivies
-    if ((plan.figures || []).length) blocs.push(...figuresSuivies().map((id) => carteFigure(plan.figures.find((f) => f.id === id))),
-      el('button', { class: 'large secondaire', type: 'button', text: 'Toutes les figures', onclick: () => aller('figures') }));
+  // ----- Séance -----
+  // Valeurs d'une séance en cours : « exo-série-kg » et « exo-série-reps ». Une série compte comme faite dès que
+  // ses répétitions sont écrites ; avant cela, le brouillon est gardé sous « exo-série-essai ».
+  const emplacements = (c, s) => s.exercices.concat(((c && c.valeurs.ajouts) || []).map((id) => ({ id, series: 3, reps: '8 à 12' })));
+  const nbSeries = (c, e) => Math.max(e.series, +((c && c.valeurs[`n-${e.id}`]) || 0));
+  const repsFaites = (c, e, i) => (c ? nombre(c.valeurs[`${e.id}-${i}-reps`], 1, 10000) : null);
+  const exoFait = (c, e) => (c && c.valeurs[`r-${e.id}`]) || e.id;
+  const comptees = (c, e) => { let n = 0; for (let i = 0; i < nbSeries(c, e); i++) if (repsFaites(c, e, i) !== null) n++; return n; };
+  const serieFaite = (c, e) => comptees(c, e) >= nbSeries(c, e);
+  const conseilDe = (e, id) => chargeConseillee(e, dernierePerf(etat.journal, id, null), nomExo(id).pas);
+  const aDesValeurs = (c) => !!c && Object.entries(c.valeurs).some(([k, v]) => /-reps$|^f-|^e-/.test(k) && v);
+  function demarrer(id) { etat.enCours = { id, date: auj(), valeurs: {} }; enregistrer(); }
+  const cours = (id) => (etat.enCours && etat.enCours.id === id ? etat.enCours : null);
+  const assurer = (id) => { if (!cours(id)) demarrer(id); return etat.enCours; };
+  const autreEnCours = (id) => etat.enCours && etat.enCours.id !== id && plan.seances[etat.enCours.id];
+  const blocAutre = (autre) => bloc(pastille('attention', 'attention', 'Une séance est déjà en cours'), corps(`Termine ou abandonne d’abord « ${autre.nom} ».`));
+  const abandonner = () => bouton('Abandonner la séance', 'danger', 'effacer', () => agir('Séance abandonnée', () => { etat.enCours = null; }, () => racine('jour')));
 
-    // Progression par exercice
-    const faits = [...new Set(etat.journal.flatMap((e) => (e.series || []).map((s) => s.ex)))];
-    if (faits.length) {
-      if (!exoSuivi || !faits.includes(exoSuivi)) exoSuivi = faits[0];
-      const sel = el('select', { id: 'choix-exo', onchange: (e) => { exoSuivi = e.target.value; afficher(); } }, ...faits.map((id) => el('option', { value: id, text: nomExo(id).nom })));
-      sel.value = exoSuivi;
-      const lignes = etat.journal.filter((e) => (e.series || []).some((s) => s.ex === exoSuivi)).slice(-8).reverse().map((e) => {
-        const s = e.series.filter((q) => q.ex === exoSuivi);
-        return el('li', {}, el('span', { text: dateCourte(e.date) }), el('span', { text: s.map((q) => `${q.kg ? fr(q.kg) + ' kg × ' : ''}${q.reps}`).join(', ') }));
-      });
-      const force = forceParDate(etat.journal, exoSuivi), rec = record(etat.journal, exoSuivi);
-      blocs.push(carte(el('h2', { text: 'Progression par exercice' }), champ('Exercice', sel),
-        rec ? el('p', { text: point(`Force maximale estimée : record de ${fr(rec.kg)} kg le ${dateCourte(rec.date)}`) }) : null,
-        Object.keys(force).length > 1 ? courbe(force, null, false) : null,
-        el('ul', { class: 'liste' }, ...lignes)));
+  function ecranApercu({ id }) {
+    const s = plan.seances[id], c = cours(id), autre = autreEnCours(id), empl = emplacements(c, s), suite = empl.findIndex((e) => !serieFaite(c, e));
+    const contenu = [autre ? blocAutre(autre) : null, s.consigne ? bloc(corps(s.consigne)) : null, bloc(liste(
+      ...empl.map((e, k) => {
+        const x = nomExo(exoFait(c, e)), kg = conseilDe(e, x.id), n = comptees(c, e), nb = nbSeries(c, e);
+        return ligne('', x.nom, `${nb} × ${e.reps}` + (kg ? `, ${unite(kg.kg, 'kg', 2)} conseillés` : ''), autre ? null : () => { assurer(id); aller('serie', { k }); }, n >= nb ? mot('fait', 'Fait', 'reussi') : n ? mot('encours', `${n} sur ${nb}`, 'lien') : null);
+      }),
+      autre ? null : ligne('ajouter', 'Ajouter un exercice', '', () => { assurer(id); aller('exercices', { pour: 'ajout' }); }))), c ? abandonner() : null];
+    const barre = autre ? [bouton(`Reprendre ${autre.nom}`, 'effort', 'demarrer', () => { racine('jour'); reprendre(); })]
+      : suite < 0 ? [bouton('Passer au bilan', 'effort', 'coche', () => aller('bilan'))]
+        : [bouton(`${aDesValeurs(c) ? 'Continuer' : 'Commencer'} : ${mini(nomExo(exoFait(c, empl[suite])).nom)}`, 'effort', 'demarrer', () => { assurer(id); aller('serie', { k: suite }); }),
+          aDesValeurs(c) ? bouton('Passer au bilan', 'second', 'coche', () => aller('bilan')) : null];
+    return { titre: s.nom, contenu, barre, seance: true };
+  }
+
+  let ouverte = null; // série déjà faite que l'on corrige : {k, i}
+  function ecranSerie({ k }) {
+    const c = etat.enCours, s = c && plan.seances[c.id], empl = s && s.exercices ? emplacements(c, s) : [], e = empl[k];
+    if (!e) return { titre: 'Séance', contenu: [bloc(corps('Cette séance n’est plus en cours.'))] };
+    const x = nomExo(exoFait(c, e)), nb = nbSeries(c, e), avant = dernierePerf(etat.journal, x.id, null), conseille = conseilDe(e, x.id), secondes = /s$/.test(e.reps);
+    if (ouverte && ouverte.k !== k) ouverte = null;
+    const repos = c.repos && c.repos.fin > Date.now();
+    let courante = ouverte ? ouverte.i : -1;
+    if (courante < 0 && !repos) for (let i = 0; i < nb && courante < 0; i++) if (repsFaites(c, e, i) === null) courante = i;
+    const cleKg = (i) => `${e.id}-${i}-kg`, avantSerie = (i) => avant && avant.series[Math.min(i, avant.series.length - 1)];
+    const kgPour = (i) => { const v = nombre(c.valeurs[cleKg(i)], 0, 1000); if (v !== null) return v; if (i > 0) return kgPour(i - 1); return conseille ? conseille.kg : avant ? avant.series[0].kg : null; };
+    const lignesAvant = [], lignesApres = [];
+    let boite = null, lireKg = null, lireReps = null;
+    for (let i = 0; i < nb; i++) {
+      const reps = repsFaites(c, e, i), kg = kgPour(i);
+      if (i === courante) {
+        const f = fourchette(e.reps), prevues = c.valeurs[`${e.id}-${i}-essai`] || reps || (avantSerie(i) || {}).reps || (i > 0 && repsFaites(c, e, i - 1)) || (f ? f[0] : parseInt(e.reps, 10)) || null;
+        const cible = conseille && i === 0 ? conseille.raison : `Vise ${e.reps}${secondes ? '' : ' répétitions'}.`;
+        lireKg = secondes && !kg ? null : reglage('Charge en kg', kg, { pas: (v, sens) => x.pas || pasCharge(v, sens), effort: true, change: (v) => { if (reps === null) { c.valeurs[cleKg(i)] = v; enregistrer(); } } });
+        lireReps = reglage(secondes ? 'Durée en secondes' : 'Répétitions', prevues, { pas: secondes ? 5 : 1, effort: true, change: (v) => { if (reps === null) { c.valeurs[`${e.id}-${i}-essai`] = v; enregistrer(); } } });
+        boite = el('div', { class: 'c-maintenant' }, el('div', { class: 'c-pile-serree' }, el('span', { class: 'titre-bloc', text: `Série ${i + 1} sur ${nb}` }), el('span', { class: 'note', text: cible })), lireKg, lireReps,
+          reps !== null ? bouton('Effacer cette série', 'discret', null, () => agir(`Série ${i + 1} effacée`, () => { delete c.valeurs[`${e.id}-${i}-reps`]; delete c.valeurs[`${e.id}-${i}-ex`]; ouverte = null; })) : null);
+      } else (boite ? lignesApres : lignesAvant).push(reps !== null
+        ? ligne('', perf({ kg: kg || 0, reps }, secondes), `Série ${i + 1}`, () => { ouverte = { k, i }; afficher(); montrer(); }, mot('fait', 'Faite', 'reussi'), true)
+        : ligne('', kg ? unite(kg, 'kg', 2) : e.reps, `Série ${i + 1}`, null, mot('avenir', 'À venir', 'second'), true));
     }
+    const valider = (i) => {
+      const kg = lireKg ? (lireKg.querySelector('input').value.trim() ? lireKg.lire(0, 1000, 'Saisis une charge entre 0 et 1 000 kg.') : 0) : 0; if (kg === null) return;
+      const reps = lireReps.lire(1, 10000, secondes ? 'Saisis la durée en secondes.' : 'Saisis le nombre de répétitions.'); if (reps === null) return;
+      const correction = !!ouverte;
+      c.valeurs[cleKg(i)] = texteNombre(kg); c.valeurs[`${e.id}-${i}-reps`] = String(reps); c.valeurs[`${e.id}-${i}-ex`] = c.valeurs[`${e.id}-${i}-ex`] || x.id;
+      delete c.valeurs[`${e.id}-${i}-essai`];
+      ouverte = null; avis = null;
+      if (!correction && empl.some((q) => !serieFaite(c, q))) lancerMinuteur(s.repos || 90, 'Repos');
+      enregistrer(); afficher(); montrer();
+    };
+    const suite = empl.findIndex((q, j) => j > k && !serieFaite(c, q)), autre = suite >= 0 ? suite : empl.findIndex((q, j) => j !== k && !serieFaite(c, q));
+    const nomSuite = autre >= 0 ? mini(nomExo(exoFait(c, empl[autre])).nom) : '', allerSuite = () => { arreterMinuteur(); remplacer('serie', { k: autre }); };
+    let barre;
+    if (courante >= 0) barre = [bouton(ouverte ? `Enregistrer la série ${courante + 1}` : `Valider la série ${courante + 1}`, 'effort', 'coche', () => valider(courante))];
+    else if (repos) barre = minuteurEnBarre(serieFaite(c, e) && autre >= 0 ? `Passer à : ${nomSuite}` : 'Passer le repos', () => { if (serieFaite(c, e) && autre >= 0) allerSuite(); else { arreterMinuteur(); afficher(); montrer(); } });
+    else barre = [autre >= 0 ? bouton(`Passer à : ${nomSuite}`, 'effort', 'demarrer', allerSuite) : bouton('Passer au bilan', 'effort', 'coche', () => aller('bilan'))];
+    const passe = avant ? `Dernière fois, le ${dateCourte(avant.date)} : ${perfs(avant.series, secondes)}.` : 'Première fois : commence léger.';
+    return { titre: `Exercice ${k + 1} sur ${empl.length}`, seance: true, barre, contenu: [
+      bloc(titre(x.nom), note(passe), lignesAvant.length ? liste(...lignesAvant) : null, boite, lignesApres.length ? liste(...lignesApres) : null),
+      bloc(liste(
+        ligne('remplacer', 'Remplacer l’exercice', '', () => aller('remplacer', { k })),
+        ligne('info', 'Voir la consigne', '', () => aller('consigne', { id: x.id })),
+        ligne('ajouter', 'Ajouter une série', '', () => agir('Série ajoutée', () => { c.valeurs[`n-${e.id}`] = nb + 1; })),
+        autre >= 0 && !serieFaite(c, e) ? ligne('reporter', 'Faire un autre exercice d’abord', '', () => revenir()) : null))] };
+  }
+  const montrer = () => { const m = document.querySelector('.c-maintenant'); if (m) m.scrollIntoView({ block: 'nearest' }); };
 
-    // Journal des séances
-    const recentes = etat.journal.slice(-8).reverse();
-    blocs.push(carte(el('h2', { text: 'Dernières séances' }), recentes.length ? el('ul', { class: 'liste' }, ...recentes.map((e) => {
-      const detail = e.total ? `${e.faits}/${e.total} faits` : e.champs ? Object.entries(e.champs).map(([k, v]) => { const a = (plan.activites || []).find((q) => q.id === e.activite); const f = a && a.champs.find((q) => q.id === k); return `${fr(v)} ${f ? f.unite : ''}`.trim(); }).join(', ') : e.series ? `${e.series.length} séries` : '';
-      return el('li', {}, el('span', { text: `${dateCourte(e.date)} · ${e.nom}` }), el('span', { text: detail + (e.effort ? ` · effort ${e.effort}` : '') }));
-    })) : el('p', { class: 'discret', text: 'Aucune séance enregistrée.' })));
+  // Minuteur : il garde l'heure de fin, donc il reste juste si l'app passe en arrière-plan.
+  let tic = null, veille = null;
+  function lancerMinuteur(secondes, nom) {
+    etat.enCours.repos = { fin: Date.now() + secondes * 1000, nom };
+    if (navigator.wakeLock) navigator.wakeLock.request('screen').then((v) => { if (etat.enCours && etat.enCours.repos) veille = v; else v.release(); }).catch(() => {});
+  }
+  function arreterMinuteur() {
+    clearInterval(tic); tic = null;
+    if (veille) { veille.release().catch(() => {}); veille = null; }
+    if (etat.enCours && etat.enCours.repos) { delete etat.enCours.repos; enregistrer(); }
+  }
+  function minuteurEnBarre(texte, passer) {
+    const affiche = el('span', { class: 'chiffre-geant', role: 'timer' });
+    clearInterval(tic);
+    const dire = () => {
+      const r = etat.enCours && etat.enCours.repos, reste = r ? Math.ceil((r.fin - Date.now()) / 1000) : 0;
+      if (reste > 0) { affiche.textContent = `${Math.floor(reste / 60)}:${String(reste % 60).padStart(2, '0')}`; return; }
+      const nom = (r && r.nom) || 'Repos';
+      arreterMinuteur();
+      if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
+      message(`${nom} terminé`);
+      if (affiche.isConnected) { afficher(); montrer(); }
+    };
+    tic = setInterval(dire, 250);
+    dire();
+    return [el('div', { class: 'c-minuteur' }, el('div', { class: 'c-pile' }, el('span', { class: 'c-mot libelle' }, icone('minuteur'), el('span', { text: etat.enCours.repos.nom })), affiche),
+      bouton('+ 30 s', 'second effort', null, () => { if (etat.enCours.repos) { etat.enCours.repos.fin += 30000; enregistrer(); dire(); } })),
+    bouton(texte, 'effort', null, passer)];
+  }
 
-    // Douleurs et gênes
-    const zone = el('select', { id: 'douleur-zone' }, ...ZONES.map((z) => el('option', { value: z, text: z })));
-    const intensite = el('input', { id: 'douleur-intensite', inputmode: 'numeric', autocomplete: 'off' });
-    const note = el('input', { id: 'douleur-note', autocomplete: 'off' });
-    blocs.push(carte(el('h2', { text: 'Douleurs et gênes' }),
-      el('form', { onsubmit: (e) => {
-        e.preventDefault();
-        const v = nombre(intensite.value, 0, 10);
-        if (v === null) { message('Donne une intensité de 0 à 10.', true); return; }
-        etat.douleurs.push({ date: auj(), zone: zone.value, intensite: v, note: note.value.slice(0, 300) });
-        if (enregistrer()) message('Noté.');
-        afficher();
-      } }, champ('Zone', zone), champ('Intensité, de 0 à 10', intensite), champ('Contexte : exercice, mouvement…', note), el('button', { type: 'submit', text: 'Noter' })),
-      el('ul', { class: 'liste' }, ...etat.douleurs.slice(-6).reverse().map((q) => el('li', {}, el('span', { text: `${dateCourte(q.date)} · ${q.zone}` }), el('span', { text: `${q.intensite}/10${q.note ? ' · ' + q.note : ''}` }))))));
+  function ecranRemplacer({ k }) {
+    const c = etat.enCours, e = emplacements(c, plan.seances[c.id])[k], fait = exoFait(c, e);
+    const choix = [e.id].concat(nomExo(e.id).remplacements || []).filter((id) => id !== fait);
+    return { titre: 'Remplacer l’exercice', seance: true, contenu: [corps(`À la place de : ${mini(nomExo(fait).nom)}. Les séries déjà faites sont gardées.`), bloc(liste(
+      ...choix.map((id) => { const a = dernierePerf(etat.journal, id, null); return ligne('force', nomExo(id).nom, a ? `Dernière fois : ${perf(a.series[a.series.length - 1], enSecondes(id))}` : 'Jamais fait', () => { remplacerExo(e, id); revenir(); }); }),
+      ligne('chercher', 'Chercher un autre exercice', '', () => aller('exercices', { pour: 'remplacer', k }))))] };
+  }
+  function remplacerExo(e, id) {
+    const v = etat.enCours.valeurs, ancien = exoFait(etat.enCours, e);
+    for (let i = 0; i < nbSeries(etat.enCours, e); i++) {
+      if (repsFaites(etat.enCours, e, i) !== null) v[`${e.id}-${i}-ex`] = v[`${e.id}-${i}-ex`] || ancien;
+      else { delete v[`${e.id}-${i}-kg`]; delete v[`${e.id}-${i}-essai`]; }
+    }
+    v[`r-${e.id}`] = id; ouverte = null; enregistrer();
+  }
+  function ecranConsigne({ id }) {
+    const x = nomExo(id);
+    return { titre: x.nom, seance: true, contenu: [bloc(titre('Consigne'), corps(x.consigne || 'Le plan ne donne pas de consigne pour cet exercice.')),
+      bloc(liste(ligne('exercices', 'Chercher sa fiche', 'Étapes et animation', () => { recherche = x.nom; typeChoisi = ''; muscleChoisi = ''; aller('exercices', { pour: 'lecture' }); }),
+        record(etat.journal, id) ? ligne('record', 'Ma progression', '', () => aller('force', { id })) : null))] };
+  }
 
-    // Tests
-    if ((plan.tests || []).length) blocs.push(carte(el('h2', { text: 'Tests' }), ...plan.tests.map((t) => {
-      const passes = etat.tests.filter((q) => q.id === t.id), der = passes[passes.length - 1];
-      const input = el('input', { id: 'test-' + t.id, inputmode: 'decimal', autocomplete: 'off' });
-      return el('form', { class: 'test', onsubmit: (e) => {
-        e.preventDefault();
-        const v = nombre(input.value, 0, 100000);
-        if (v === null) { message('Saisis un nombre.', true); return; }
-        etat.tests.push({ date: auj(), id: t.id, val: v });
-        if (enregistrer()) message('Test enregistré.');
-        afficher();
-      } }, champ(`${t.nom}${t.unite ? ' en ' + t.unite : ''}`, input), el('button', { type: 'submit', text: 'Enregistrer' }),
-      el('p', { class: 'discret plein', text: (der ? point(`Dernier : ${fr(der.val, 2)} ${t.unite} le ${dateCourte(der.date)}`) : 'Pas encore passé.') + (t.cible !== undefined ? ` Cible : ${t.sens === 'bas' ? 'moins de ' : ''}${fr(t.cible, 2)} ${t.unite}` : '') }));
-    })));
-    return blocs;
+  // Activité (durée, distance…) ou routine (éléments à cocher).
+  function ecranFaire({ id }) {
+    const s = plan.seances[id], c = cours(id), autre = autreEnCours(id), v = (c && c.valeurs) || {}, contenu = [autre ? blocAutre(autre) : null, s.consigne ? bloc(corps(s.consigne)) : null];
+    if (autre) return { titre: s.nom, seance: true, contenu, barre: [bouton(`Reprendre ${autre.nom}`, 'effort', 'demarrer', () => { racine('jour'); reprendre(); })] };
+    const abandon = aDesValeurs(c) ? abandonner() : null;
+    if (s.type === 'routine') {
+      const change = (i) => { const x = assurer(id).valeurs; x[`e-${i}`] = !x[`e-${i}`]; enregistrer(); afficher(); };
+      contenu.push(corps('Touche une ligne quand elle est faite.'), bloc(liste(...s.elements.map((e, i) => el('button', { type: 'button', class: 'c-ligne', 'aria-pressed': String(!!v[`e-${i}`]), onclick: () => change(i) },
+        el('span', { class: v[`e-${i}`] ? 'c-reussi' : 'c-lien' }, icone(v[`e-${i}`] ? 'fait' : 'avenir')), el('span', { class: 'corps-ligne' }, el('span', { class: 'libelle', text: e.nom }), e.dose ? el('span', { class: 'note c-second', text: e.dose }) : null), v[`e-${i}`] ? el('span', { class: 'onglet c-reussi', text: 'Fait' }) : null)))), abandon);
+      if (c && c.repos && c.repos.fin > Date.now()) return { titre: s.nom, seance: true, contenu, barre: minuteurEnBarre('Arrêter', () => { arreterMinuteur(); afficher(); }) };
+      const duree = s.elements.map((e, i) => (v[`e-${i}`] ? 0 : secondesDe(e.dose))).find(Boolean);
+      return { titre: s.nom, seance: true, contenu, barre: [duree ? bouton(`Lancer ${duree < 120 && duree !== 60 ? `${duree} s` : `${fr(duree / 60)} min`}`, 'second effort', 'minuteur', () => { assurer(id); lancerMinuteur(duree, 'Chrono'); enregistrer(); afficher(); }) : null, bouton('Passer au bilan', 'effort', 'coche', () => { assurer(id); aller('bilan'); })] };
+    }
+    const a = (plan.activites || []).find((q) => q.id === s.activite) || { champs: [] }, avant = [...etat.journal].reverse().find((e) => e.activite === s.activite && e.champs) || { champs: {} };
+    const champs = a.champs.map((f) => [f, reglage(f.nom + (f.unite ? ` en ${f.unite}` : ''), v['f-' + f.id] !== undefined ? v['f-' + f.id] : avant.champs[f.id], { pas: f.pas || (f.unite === 'm' ? 100 : f.id === 'duree' ? 5 : pasMesure(f)), change: (t) => { assurer(id).valeurs['f-' + f.id] = t; enregistrer(); } })]);
+    contenu.push(bloc(...champs.map((x) => x[1])), Object.keys(avant.champs).length ? note(`Les valeurs affichées sont celles du ${dateCourte(avant.date)}.`) : null, abandon);
+    return { titre: s.nom, seance: true, contenu, barre: [bouton('Passer au bilan', 'effort', 'coche', () => {
+      const x = assurer(id).valeurs;
+      for (const [f, r] of champs) x['f-' + f.id] = r.querySelector('input').value;
+      enregistrer(); aller('bilan');
+    })] };
+  }
+
+  // Ligne de journal correspondant à la séance en cours : {entree} ou {erreur}.
+  function construire() {
+    const c = etat.enCours, s = plan.seances[c.id], e0 = { date: c.date, seance: c.id, nom: s.nom, type: s.type };
+    if (s.type === 'musculation') {
+      e0.series = [];
+      for (const e of emplacements(c, s)) for (let i = 0; i < nbSeries(c, e); i++) {
+        const reps = repsFaites(c, e, i), kg = nombre(c.valeurs[`${e.id}-${i}-kg`], 0, 1000);
+        if (reps !== null) e0.series.push({ ex: c.valeurs[`${e.id}-${i}-ex`] || exoFait(c, e), kg: kg || 0, reps });
+      }
+      if (!e0.series.length) return { erreur: 'Valide au moins une série avant de terminer.' };
+    } else {
+      if (s.type === 'routine') {
+        e0.total = s.elements.length;
+        e0.faits = s.elements.filter((e, i) => c.valeurs[`e-${i}`]).length;
+        if (!e0.faits) return { erreur: 'Coche au moins une ligne avant de terminer.' };
+      }
+      e0.activite = s.activite;
+      e0.champs = {};
+      for (const f of ((plan.activites || []).find((q) => q.id === s.activite) || { champs: [] }).champs) { const v = nombre(c.valeurs['f-' + f.id], 0, 1000000); if (v !== null) e0.champs[f.id] = v; }
+      if (s.type !== 'routine' && !Object.keys(e0.champs).length) return { erreur: 'Saisis au moins une valeur, par exemple la durée.' };
+    }
+    const effort = nombre(c.valeurs.effort, 1, 10);
+    if (effort !== null) e0.effort = effort;
+    if (c.valeurs.note) e0.note = String(c.valeurs.note).slice(0, 300);
+    return { entree: e0 };
+  }
+  function ecranBilan() {
+    const c = etat.enCours;
+    if (!c) return { titre: 'Bilan', contenu: [bloc(corps('Aucune séance en cours.'))] };
+    const s = plan.seances[c.id], b = construire(), series = b.entree && b.entree.series;
+    const battus = [...new Set((series || []).map((q) => q.ex))].filter((id) => { const ancien = record(etat.journal, id), nouveau = record([b.entree], id); return ancien && nouveau && nouveau.kg > ancien.kg; });
+    const meilleure = (id) => series.filter((q) => q.ex === id).reduce((a, q) => (unRM(q.kg, q.reps) > unRM(a.kg, a.reps) ? q : a));
+    const noteLibre = saisieTexte('Une note, si tu veux', 'Bien dormi, barre plus stable', c.valeurs.note, (v) => { c.valeurs.note = v; enregistrer(); });
+    return { titre: `Bilan : ${s.nom}`, seance: true, contenu: [
+      b.erreur ? bloc(pastille('attention', 'attention', 'Rien à enregistrer'), corps(b.erreur)) : null,
+      series ? bloc(battus.length ? pastille('record', 'record', battus.length > 1 ? 'Nouveaux records' : 'Nouveau record') : null, ...battus.map((id) => val(`${nomExo(id).nom} : ${perf(meilleure(id))}`)), corps(`${pluriel(series.length, 'série')} ${series.length > 1 ? 'faites' : 'faite'}.`)) : null,
+      b.entree && b.entree.total ? bloc(progression('Éléments faits', `${b.entree.faits} sur ${b.entree.total}`, b.entree.faits / b.entree.total)) : null,
+      bloc(val('Effort ressenti'), echelle('Effort ressenti, de 1 à 10', nombre(c.valeurs.effort, 1, 10), (n) => { c.valeurs.effort = String(n); enregistrer(); }), el('p', { class: 'note', text: '1 : très facile. 10 : impossible de faire plus.' })),
+      noteLibre, bloc(liste(ligne('erreur', 'Signaler une douleur', '', () => aller('douleur')))),
+    ], barre: [b.erreur ? null : bouton('Terminer la séance', 'effort', 'coche', () => {
+      const r = construire();
+      agir('Séance enregistrée', () => {
+        etat.journal.push(r.entree);
+        etat.journal.sort((x, y) => (x.date < y.date ? -1 : x.date > y.date ? 1 : 0));
+        arreterMinuteur(); etat.enCours = null;
+      }, () => racine('jour'));
+    })] };
+  }
+
+  // ----- Exercices : des fiches libres chargées depuis leur source, puis gardées sur le téléphone -----
+  const BIBLIO = { base: 'https://raw.githubusercontent.com/hasaneyldrm/exercises-dataset/main/data/', lien: 'https://github.com/hasaneyldrm/exercises-dataset',
+    credit: 'Fiches d’exercices © MoveKit (movekit.com), licence CC BY 4.0. Contenu réduit et remis en forme.' };
+  const TYPES = [['', 'Tous', ''], ['force', 'Force', 'force'], ['cardio', 'Cardio', 'cardio'], ['saut', 'Sauts', 'equilibre'], ['etirement', 'Étirement', 'etirement']];
+  let biblio = null, biblioEtat = '', recherche = '', muscleChoisi = '', typeChoisi = '';
+  const biblioComplete = () => !!biblio && !!biblio[0] && !!biblio[0].type;
+  async function chargerBiblio() {
+    biblioEtat = 'charge';
+    try {
+      const [brut, trad] = await Promise.all(['exercises.json', 'i18n/fr.json'].map(async (f) => (await fetch(BIBLIO.base + f)).json()));
+      const tab = (t) => (Array.isArray(t) ? t : []);
+      biblio = brut.map((e) => {
+        const t = trad.exercises[e.slug] || {}, m = tab(e.movementPattern);
+        return { id: e.slug, nom: t.name || e.name, alias: tab(t.aliases), desc: t.description || '', etapes: tab(t.instructions),
+          type: m.includes('Cardio') ? 'cardio' : m.includes('Plyometric') ? 'saut' : m.includes('Stretch') || m.includes('Mobility') ? 'etirement' : 'force',
+          muscles: tab(e.primaryMuscles).map((q) => trad.muscles[q] || q), materiel: tab(e.equipment).map((q) => trad.equipment[q] || q), url: e.url };
+      }).sort((a, b) => a.nom.localeCompare(b.nom, 'fr'));
+      biblioEtat = 'prete';
+      try { localStorage.setItem(CLE_BIBLIO, JSON.stringify(biblio)); } catch (e) { /* pas assez de place : on rechargera la prochaine fois */ }
+    } catch (e) { biblioEtat = 'erreur'; }
+    if (['exercices', 'fiche', 'muscles'].includes(ici().vue) && !enSaisie()) afficher();
+  }
+  // Rend true si la bibliothèque est prête ; sinon lance le chargement.
+  function biblioPrete() {
+    if (!biblio) { try { biblio = JSON.parse(localStorage.getItem(CLE_BIBLIO) || 'null'); } catch (e) { biblio = null; } }
+    if (!biblioComplete() && !biblioEtat) chargerBiblio();
+    return !!biblio;
+  }
+  const credit = () => el('p', { class: 'note c-second c-credit' }, BIBLIO.credit);
+  const source = () => lien('Voir la source des fiches', 'discret', 'lienexterne', BIBLIO.lien, { target: '_blank', rel: 'noopener' });
+  function ecranExercices(p) {
+    const enSeance = !!p.pour, c = etat.enCours, nom = p.pour === 'remplacer' ? 'Choisir un exercice' : p.pour === 'ajout' ? 'Ajouter un exercice' : 'Exercices';
+    if (!biblioPrete()) return { titre: nom, seance: enSeance, contenu: [biblioEtat === 'erreur'
+      ? bloc(titre('Exercices non chargés'), corps('Vérifie ta connexion, puis réessaie. Ensuite, les fiches restent sur ton téléphone.'), bouton('Réessayer', '', null, () => { biblioEtat = ''; afficher(); }))
+      : bloc(titre('Chargement des exercices…'), corps('Une seule fois : les fiches restent ensuite sur ton téléphone.'))] };
+    const resultats = el('section', { class: 'c-bloc' });
+    const remplir = () => {
+      const trouves = chercher(typeChoisi ? biblio.filter((q) => q.type === typeChoisi) : biblio, recherche, muscleChoisi, biblio.length), vus = trouves.slice(0, 40);
+      resultats.replaceChildren(note(trouves.length > 40 ? `${trouves.length} exercices. Voici les 40 premiers : précise ta recherche.` : trouves.length ? pluriel(trouves.length, 'exercice') : 'Aucun exercice trouvé. Essaie un autre mot ou enlève un filtre.'),
+        ...(vus.length ? [liste(...vus.map((q) => ligne('', q.nom, q.muscles.join(', '), () => aller('fiche', { id: q.id, pour: p.pour, k: p.k }))))] : []));
+    };
+    remplir();
+    const choix = el('div', { class: 'c-choix', role: 'group', 'aria-label': 'Type d’exercice' }, ...TYPES.map(([t, n, ic]) => el('button', { type: 'button', class: 'c-option bouton', 'aria-pressed': String(t === typeChoisi), onclick: () => { typeChoisi = t; afficher(); } }, t === typeChoisi ? icone('coche') : ic ? icone(ic) : null, el('span', { text: n }))));
+    return { titre: nom, seance: enSeance, contenu: [
+      p.pour === 'remplacer' && c ? corps(`À la place de : ${mini(nomExo(exoFait(c, emplacements(c, plan.seances[c.id])[p.k])).nom)}.`) : null,
+      saisieTexte('Chercher un exercice', 'Squat, dos, hanches…', recherche, (v) => { recherche = v; remplir(); }),
+      biblioComplete() ? choix : null,
+      bloc(liste(ligne('', 'Muscle', muscleChoisi || 'Tous les muscles', () => aller('muscles', { pour: p.pour })))),
+      resultats, credit(), source()] };
+  }
+  function ecranMuscles({ pour }) {
+    const muscles = [...new Set((biblio || []).flatMap((q) => q.muscles))].sort((a, b) => a.localeCompare(b, 'fr'));
+    return { titre: 'Muscle', seance: !!pour, contenu: [bloc(liste(...[''].concat(muscles).map((m) => ligne('', m || 'Tous les muscles', '', () => { muscleChoisi = m; revenir(); }, m === muscleChoisi ? mot('coche', 'Choisi', 'lien') : null))))] };
+  }
+  function ecranFiche({ id, pour, k }) {
+    const e = (biblio || []).find((q) => q.id === id), c = etat.enCours, s = c && plan.seances[c.id];
+    if (!e) return { titre: 'Exercice', contenu: [bloc(corps('Cette fiche n’est plus disponible.'))] };
+    const lib = 'lib:' + e.id, type = TYPES.find((t) => t[0] && t[0] === e.type), rec = record(etat.journal, lib), barre = [];
+    if (pour === 'remplacer' && s) barre.push(bouton('Choisir cet exercice', 'effort', 'coche', () => { etat.noms[lib] = e.nom; remplacerExo(emplacements(c, s)[k], lib); revenir(3); }));
+    else if (pour !== 'lecture' && s && s.type === 'musculation') barre.push(bouton('Ajouter à la séance', pour ? 'effort' : '', 'ajouter', () => {
+      const deja = emplacements(c, s).some((q) => q.id === lib);
+      if (deja) { message('Cet exercice est déjà dans ta séance.', 'attention'); return; }
+      agir(`Ajouté : ${mini(e.nom)}`, () => { c.valeurs.ajouts = (c.valeurs.ajouts || []).concat(lib); etat.noms[lib] = e.nom; }, pour === 'ajout' ? () => revenir(2) : afficher);
+    }));
+    const info = (t, d) => el('div', {}, el('dt', { class: 'note c-second', text: t }), el('dd', { class: 'corps', text: d }));
+    return { titre: e.nom, seance: !!pour, barre, contenu: [
+      bloc(type ? el('div', { class: 'c-mot c-second' }, icone(type[2]), el('span', { class: 'note', text: type[1] })) : null, e.desc ? corps(e.desc) : null,
+        el('dl', { class: 'c-pile' }, e.muscles.length ? info('Muscles', e.muscles.join(', ')) : null, e.materiel.length ? info('Matériel', e.materiel.join(', ')) : null),
+        /^https:\/\//.test(e.url || '') ? lien('Voir l’animation', 'second', 'lienexterne', e.url, { target: '_blank', rel: 'noopener' }) : null),
+      e.etapes.length ? bloc(titre('Les étapes'), el('ol', { class: 'c-liste c-etapes' }, ...e.etapes.map((t, i) => el('li', {}, el('span', { class: 'libelle', text: i + 1 }), el('span', { class: 'corps', text: t }))))) : null,
+      rec ? bloc(liste(ligne('record', 'Ma progression', `Force maximale estimée : ${unite(rec.kg, 'kg')}`, () => aller('force', { id: lib })))) : null,
+      barre.length || pour ? null : note('Pour ajouter cet exercice, commence d’abord une séance de musculation.'), credit()] };
+  }
+
+  // ----- Progrès -----
+  function ecranProgres() {
+    const d = auj(), blocs = [], moisPasse = iso(jour(d) - 30);
+    for (const o of plan.objectifs || []) {
+      const m = nomMesure(o.mesure), der = derniere(o.mesure);
+      if (!der) { blocs.push(bloc(titre(m.nom), corps('Note une première mesure pour commencer ta courbe.'), bouton('Noter une mesure', '', 'ajouter', () => aller('noter', { id: m.id })))); continue; }
+      blocs.push(bloc(val(m.nom), entre(cle(fr(m.quotidien ? moyenne7(etat.mesures[m.id], der.date) : der.v), m.unite), o.rythme ? etatDuRythme(o, d).pastille : null),
+        note(`${m.quotidien ? 'Moyenne sur 7 jours' : maj(ilYA(der.date))}. Plan : ${unite(interpole(o.jalons, d), m.unite)}.`), bouton('Voir la courbe', 'second', 'progres', () => aller('mesure', { id: m.id }))));
+    }
+    const exos = exosFaits(), recents = exos.filter((id) => { const r = record(etat.journal, id); return r && r.date > moisPasse && dernierePerf(etat.journal, id, r.date); }).length;
+    const suivie = figuresSuivies()[0], f = suivie && plan.figures.find((q) => q.id === suivie), a = f && etatFigure(f, (etat.figures[f.id] || {}).etape);
+    const tests = plan.tests || [], passes = tests.filter((t) => etat.tests.some((q) => q.id === t.id)).length, douleurs = etat.douleurs.filter((q) => q.date > iso(jour(d) - 7)).length;
+    blocs.push(bloc(liste(
+      ligne('progres', 'Toutes les mesures', plan.mesures.slice(0, 4).map((m, i) => (i ? mini(m.nom) : m.nom)).join(', '), () => aller('mesures')),
+      ligne('force', 'Force par exercice', !exos.length ? 'Après ta première séance' : recents ? `${pluriel(recents, 'record')} sur 30 jours` : pluriel(exos.length, 'exercice'), exos.length ? () => aller('force', {}) : null),
+      (plan.figures || []).length ? ligne('figure', 'Figures', f ? (a.courante ? `${f.nom}, étape ${a.faites + 1} sur ${a.total}` : `${f.nom}, acquise`) : 'Aucune figure suivie', () => aller('figures')) : null,
+      tests.length ? ligne('minuteur', 'Tests', `${passes} sur ${tests.length} passés`, () => aller('tests')) : null,
+      ligne('erreur', 'Douleurs', douleurs ? `${pluriel(douleurs, 'douleur')} notée${douleurs > 1 ? 's' : ''} sur 7 jours` : 'Aucune sur 7 jours', () => aller('douleur')),
+      ligne('aujourdhui', 'Séances faites', etat.journal.length ? `${etat.journal.length} depuis le début` : 'Aucune pour l’instant', () => aller('journal')))));
+    return { titre: 'Progrès', contenu: blocs };
+  }
+  const exosFaits = () => [...new Set([...etat.journal].reverse().flatMap((e) => (e.series || []).map((s) => s.ex)))];
+  function ecranForce({ id }) {
+    const exo = id || exosFaits()[0], sec = enSecondes(exo), force = forceParDate(etat.journal, exo), rec = record(etat.journal, exo), dates = Object.keys(force).sort(), der = dates[dates.length - 1];
+    return { titre: 'Force par exercice', contenu: [
+      bloc(liste(ligne('', nomExo(exo).nom, 'Changer d’exercice', () => aller('forceChoix')))),
+      der ? bloc(el('p', { class: 'libelle', text: 'Force maximale estimée' }), entre(cle(fr(force[der]), 'kg'), rec.date === der && dates.length > 1 ? pastille('record', 'record', 'Record') : null),
+        rec.date !== der ? note(`Record : ${unite(rec.kg, 'kg')}, le ${dateCourte(rec.date)}.`) : null, dates.length > 1 ? courbe(force, null, false, `Force maximale estimée, ${nomExo(exo).nom}`) : note('La courbe apparaît à la deuxième séance.')) : null,
+      bloc(titre('Dernières séances'), liste(...etat.journal.filter((e) => (e.series || []).some((s) => s.ex === exo)).slice(-10).reverse().map((e) => ligne('', dateCourte(e.date), perfs(e.series.filter((q) => q.ex === exo), sec)))))] };
+  }
+  const ecranForceChoix = () => ({ titre: 'Choisir un exercice', contenu: [bloc(liste(...exosFaits().map((id) => ligne('force', nomExo(id).nom, '', () => { pile[pile.length - 2].p = { id }; revenir(); }))))] });
+
+  let douleur = null; // saisie en cours : {zone, intensite, note}
+  function ecranDouleur() {
+    douleur = douleur || {};
+    const enSeance = pile.some((r) => r.vue === 'bilan'), passees = etat.douleurs.slice(-20).reverse();
+    return { titre: 'Signaler une douleur', seance: enSeance, contenu: [
+      bloc(liste(ligne('', 'Où ?', douleur.zone || 'Choisir la zone', () => aller('zones')))),
+      bloc(val('Intensité'), echelle('Intensité, de 1 à 10', douleur.intensite, (n) => { douleur.intensite = n; }), el('p', { class: 'note', text: '1 : à peine sensible. 10 : insupportable.' })),
+      saisieTexte('Pendant quel mouvement ?', 'Descente du squat', douleur.note, (v) => { douleur.note = v; }),
+      passees.length ? bloc(titre('Déjà notées'), liste(...passees.map((q) => ligne('', dateCourte(q.date), q.zone + (q.note ? `, ${mini(q.note)}` : ''), null, val(`${q.intensite} sur 10`))))) : null,
+    ], barre: [bouton('Enregistrer la douleur', enSeance ? 'effort' : '', 'coche', () => {
+      if (!douleur.zone) { message('Choisis d’abord la zone.', 'alerte'); return; }
+      if (!douleur.intensite) { message('Choisis une intensité de 1 à 10.', 'alerte'); return; }
+      const q = douleur;
+      douleur = null;
+      agir('Douleur enregistrée', () => { etat.douleurs.push({ date: auj(), zone: q.zone, intensite: q.intensite, note: (q.note || '').slice(0, 300) }); }, revenir);
+    })] };
+  }
+  const ecranZones = () => ({ titre: 'Où as-tu mal ?', seance: pile.some((r) => r.vue === 'bilan'), contenu: [bloc(liste(...ZONES.map((z) => ligne('', z, '', () => { douleur = Object.assign({}, douleur, { zone: z }); revenir(); }, douleur && douleur.zone === z ? mot('coche', 'Choisi', 'lien') : null))))] });
+
+  const atteint = (t, v) => t.cible !== undefined && (t.sens === 'bas' ? v <= t.cible : v >= t.cible);
+  const texteCible = (t) => (t.cible === undefined ? 'Pas de cible' : `Cible : ${t.sens === 'bas' ? `${unite(t.cible, t.unite, 2)} ou moins` : unite(t.cible, t.unite, 2)}`);
+  function ecranTests() {
+    return { titre: 'Tests', contenu: [corps('Touche un test pour noter un résultat.'), bloc(liste(...(plan.tests || []).map((t) => {
+      const der = etat.tests.filter((q) => q.id === t.id).pop();
+      return ligne('', t.nom, texteCible(t) + (der && atteint(t, der.val) ? `, dernier : ${unite(der.val, t.unite, 2)}` : ''), () => aller('test', { id: t.id }), !der ? mot('avenir', 'À passer', 'second') : atteint(t, der.val) ? mot('fait', 'Atteint', 'reussi') : val(unite(der.val, t.unite, 2)));
+    })))] };
+  }
+  function ecranTest({ id }) {
+    const t = plan.tests.find((q) => q.id === id), passes = etat.tests.filter((q) => q.id === id).reverse(), r = reglage('Résultat' + (t.unite ? ` en ${t.unite}` : ''), passes.length ? passes[0].val : undefined, { pas: t.pas || ({ kg: 2.5, min: 0.5, s: 0.1, m: 0.05 })[t.unite] || 1, effort: true });
+    return { titre: t.nom, contenu: [bloc(r, note(point(texteCible(t)))), passes.length ? bloc(titre('Résultats passés'), liste(...passes.slice(0, 12).map((q) => ligne('', dateCourte(q.date), '', null, val(unite(q.val, t.unite, 2)))))) : null],
+      barre: [bouton('Enregistrer le résultat', '', 'coche', () => { const v = r.lire(0.01, 100000, 'Saisis un nombre plus grand que zéro.'); if (v !== null) agir('Résultat enregistré', () => { etat.tests.push({ date: auj(), id, val: v }); }, revenir); })] };
+  }
+
+  function detailSeance(e) {
+    const a = (plan.activites || []).find((q) => q.id === e.activite), ch = Object.entries(e.champs || {}).map(([k, v]) => { const f = a && a.champs.find((q) => q.id === k); return unite(v, f ? f.unite : ''); });
+    return e.total ? [`${e.faits} sur ${e.total}`, []] : ch.length ? [ch[0], ch.slice(1)] : [e.series ? pluriel(e.series.length, 'série') : '', []];
+  }
+  let journalLong = false;
+  function ecranJournal() {
+    const tout = [...etat.journal].reverse(), vus = journalLong ? tout : tout.slice(0, 30);
+    if (!tout.length) return { titre: 'Séances faites', contenu: [bloc(titre('Aucune séance'), corps('Tes séances s’affichent ici dès la première.'))] };
+    return { titre: 'Séances faites', contenu: [bloc(liste(...vus.map((e) => { const [droite, reste] = detailSeance(e); return ligne('', maj(nomJour(e.date)), [e.nom].concat(reste, e.effort ? `effort ${e.effort}` : [], e.note ? `« ${e.note} »` : []).join(', '), null, droite ? val(droite) : null); }))),
+      vus.length < tout.length ? bouton('Voir les plus anciennes', 'discret', null, () => { journalLong = true; afficher(); }) : null] };
   }
 
   // ----- Figures : des objectifs atteints étape par étape -----
   const figuresSuivies = () => (etat.figuresActives || plan.figures_actives || []).filter((id) => (plan.figures || []).some((f) => f.id === id));
-  function carteFigure(f) {
-    const a = etatFigure(f, (etat.figures[f.id] || {}).etape);
-    return carte(el('h2', { text: f.nom }),
-      el('p', { class: 'discret', text: a.courante ? `Étape ${a.faites + 1} sur ${a.total}` : `Figure acquise : ${a.total} étapes validées.` }),
-      a.courante ? el('p', {}, el('strong', { text: a.courante.nom })) : null,
-      a.courante ? el('p', { text: `Pour valider : ${a.courante.critere}` }) : null,
-      f.attente ? el('p', { class: 'pastille retard', text: f.attente }) : null,
-      a.courante ? el('button', { class: 'large secondaire', type: 'button', text: 'Étape validée', onclick: (ev) => {
-        if (!ev.target.dataset.sur) { ev.target.dataset.sur = '1'; ev.target.textContent = 'Appuie encore pour confirmer'; return; }
-        const s = etat.figures[f.id] = etat.figures[f.id] || { etape: 0, dates: [] };
-        s.etape = a.faites + 1; s.dates.push(auj()); enregistrer(); message(`Étape validée : ${a.courante.nom}.`); afficher();
-      } }) : null);
+  const famille = (f) => f.famille || 'Autres', avance = (f) => etatFigure(f, (etat.figures[f.id] || {}).etape);
+  const ligneFigure = (f) => { const a = avance(f); return ligne('', f.nom, `${a.faites} sur ${pluriel(a.total, 'étape')}`, () => aller('figure', { id: f.id }), !a.courante ? mot('fait', 'Acquise', 'reussi') : figuresSuivies().includes(f.id) ? mot('encours', 'Suivie', 'lien') : null); };
+  function ecranFigures() {
+    const suivies = figuresSuivies().map((id) => plan.figures.find((f) => f.id === id));
+    return { titre: 'Figures', contenu: [
+      ...(suivies.length ? suivies.map((f, i) => { const a = avance(f); return bloc(pastille(a.courante ? 'encours' : 'reussi', a.courante ? 'encours' : 'fait', a.courante ? 'En cours' : 'Acquise'), titre(f.nom), progression('Étapes validées', `${a.faites} sur ${a.total}`, a.faites / a.total), bouton(a.courante ? 'Voir l’étape à valider' : 'Voir la figure', i ? 'second' : '', null, () => aller('figure', { id: f.id }))); })
+        : [bloc(titre('Aucune figure suivie'), corps('Choisis-en une ou deux à la fois dans la liste.'))]),
+      titre('Toutes les figures'),
+      bloc(liste(...[...new Set(plan.figures.map(famille))].map((n) => { const fs = plan.figures.filter((f) => famille(f) === n); return ligne('', n, fs.map((f, i) => (i ? mini(f.nom) : f.nom)).join(', '), () => (fs.length === 1 ? aller('figure', { id: fs[0].id }) : aller('famille', { n }))); }))) ] };
   }
-  function vueFigures() {
-    const suivies = figuresSuivies(), blocs = [el('h1', { text: 'Figures' }), el('p', { class: 'discret', text: 'Suis une ou deux figures à la fois. Les autres attendent ici.' })];
-    for (const famille of [...new Set(plan.figures.map((f) => f.famille || 'Autres'))]) {
-      blocs.push(carte(el('h2', { text: famille }), ...plan.figures.filter((f) => (f.famille || 'Autres') === famille).map((f) => {
-        const a = etatFigure(f, (etat.figures[f.id] || {}).etape), suivie = suivies.includes(f.id);
-        return el('details', {}, el('summary', { text: `${f.nom} · ${a.faites}/${a.total}${suivie ? ' · suivie' : ''}` }),
-          f.attente ? el('p', { class: 'discret', text: f.attente }) : null,
-          el('ol', { class: 'etapes' }, ...f.etapes.map((e, i) => el('li', { text: `${i < a.faites ? '✓ ' : ''}${e.nom} : ${e.critere}` }))),
-          el('div', { class: 'rangee' },
-            el('button', { class: 'secondaire', type: 'button', text: suivie ? 'Ne plus suivre' : 'Suivre cette figure', onclick: () => { etat.figuresActives = suivie ? suivies.filter((id) => id !== f.id) : suivies.concat(f.id); enregistrer(); afficher(); } }),
-            a.faites ? el('button', { class: 'secondaire', type: 'button', text: 'Annuler la dernière étape', onclick: () => { etat.figures[f.id].etape = a.faites - 1; enregistrer(); afficher(); } }) : null));
-      })));
-    }
-    blocs.push(el('button', { class: 'large secondaire', type: 'button', text: 'Retour au suivi', onclick: () => aller('suivi') }));
-    return blocs;
+  const ecranFamille = ({ n }) => ({ titre: n, contenu: [bloc(liste(...plan.figures.filter((f) => famille(f) === n).map(ligneFigure)))] });
+  function ecranFigure({ id }) {
+    const f = plan.figures.find((q) => q.id === id), a = avance(f), suivies = figuresSuivies(), suivie = suivies.includes(id);
+    const suivre = (oui) => agir(oui ? 'Figure suivie' : 'Figure retirée du suivi', () => { etat.figuresActives = oui ? suivies.concat(id) : suivies.filter((q) => q !== id); });
+    return { titre: f.nom, contenu: [
+      f.attente ? bloc(pastille('attention', 'attention', 'À lire avant'), corps(f.attente)) : null,
+      bloc(note(a.courante ? `Étape ${a.faites + 1} sur ${a.total}` : `Figure acquise, ${a.total} étapes validées`), el('ol', { class: 'c-pile' }, ...f.etapes.map((e, i) => (i === a.faites
+        ? el('li', { class: 'c-maintenant' }, el('span', { class: 'titre-bloc', text: e.nom }), corps(`À réussir : ${point(e.critere)}`), bouton('Valider l’étape', suivie ? '' : 'second', 'coche', () => agir('Étape validée', () => { const s = etat.figures[id] = etat.figures[id] || { etape: 0, dates: [] }; s.etape = a.faites + 1; s.dates.push(auj()); })))
+        : el('li', {}, ligne('', e.nom, e.critere, null, i < a.faites ? mot('fait', 'Validée', 'reussi') : mot('avenir', 'À venir', 'second'))))))),
+      a.faites || suivie ? bloc(liste(a.faites ? ligne('annuler', 'Annuler la dernière étape', '', () => agir('Étape annulée', () => { etat.figures[id].etape = a.faites - 1; })) : null,
+        suivie ? ligne('effacer', 'Ne plus suivre cette figure', 'Les étapes validées sont gardées', () => suivre(false)) : null)) : null,
+    ], barre: suivie ? [] : [bouton('Suivre cette figure', '', 'ajouter', () => suivre(true))] };
   }
 
-  // ----- Repas -----
-  const cible = () => plan.nutrition || {};
-  const resumeRepas = (t) => `${fr(t.kcal, 0)} kcal${cible().kcal ? ` sur ${fr(cible().kcal, 0)}` : ''}, ${fr(t.proteines, 0)} g de protéines${cible().proteines ? ` sur ${fr(cible().proteines, 0)}` : ''}`;
-  function carteRepasDuJour() {
-    const t = totalRepas(etat.repas, auj());
-    return carte(el('h2', { text: 'Repas' }),
-      el('p', { text: t.repas ? point(resumeRepas(t)) : 'Aucun repas noté aujourd’hui.' }),
-      t.attente ? el('p', { class: 'pastille retard', text: `${t.attente} repas à chiffrer` }) : null,
-      el('button', { class: 'large secondaire', type: 'button', text: 'Noter un repas', onclick: () => aller('repas') }));
+  // ----- Réglages -----
+  const derniereSemaine = () => Math.max(0, ...(plan.programme || []).map((b) => b.semaines[1]));
+  function ecranReglages() {
+    const sem = plan ? semaineDe(prog(), auj()) : 0;
+    return { titre: 'Réglages', contenu: [
+      bloc(titre('Programme'), liste(
+        ligne('aujourdhui', 'Plan', plan ? `${plan.nom}${sem ? `, semaine ${sem} sur ${derniereSemaine()}` : ''}` : 'Aucun plan chargé', () => aller('plan')),
+        plan ? ligne('annuler', 'Reprendre après un arrêt', 'Revenir une ou plusieurs semaines en arrière', () => aller('reprise')) : null)),
+      bloc(titre('Mes données'), liste(
+        ligne('lienexterne', 'Envoyer à Claude', 'Copie tes données pour les coller', () => aller('donnees')),
+        ligne('info', 'Sauvegarder ou restaurer', etat.sauvegarde ? `Dernière sauvegarde ${ilYA(etat.sauvegarde)}` : 'Aucune sauvegarde pour l’instant', () => aller('sauvegarde')))),
+      note('Cap 68, version 3')] };
   }
-  function appliquerReponse(texte, defaut) {
-    const r = lireRepas(texte);
-    if (r.erreur) { message(r.erreur, true); return; }
-    const repas = etat.repas.find((x) => x.id === r.id) || defaut;
-    if (!repas) { message('Cette réponse ne correspond à aucun repas noté.', true); return; }
-    repas.lignes = r.lignes; enregistrer(); message('Repas chiffré. Corrige une ligne si besoin.'); afficher();
+  function ecranPlan() {
+    const texte = saisieTexte('Nouveau plan', 'Colle le texte entier', '', null, true), sem = plan ? semaineDe(prog(), auj()) : 0, total = plan ? derniereSemaine() : 0, passees = Math.min(Math.max(sem - 1, 0), total);
+    return { titre: 'Plan', contenu: [
+      plan ? bloc(titre(plan.nom), corps(sem ? `Semaine ${Math.min(sem, total)} sur ${total}. Commencé le ${dateCourte(prog().debut)}.` : `Il commence le ${nomJour(prog().debut)}.`), total ? progression('Semaines passées', `${passees} sur ${total}`, passees / total) : null) : null,
+      bloc(titre(plan ? 'Changer de plan' : 'Charger un plan'), corps('Colle ici le plan reçu de Claude. Tes données sont gardées.'), texte, bouton('Importer ce plan', 'second', null, () => {
+        let p; try { p = JSON.parse(texte.saisie.value); } catch (e) { message('Ce texte n’est pas un plan. Copie-le en entier.', 'alerte'); return; }
+        const err = validerPlan(p);
+        if (err.length) { message('Plan refusé : ' + err[0], 'alerte'); return; }
+        try { localStorage.setItem(CLE_PLAN, JSON.stringify(p)); } catch (e) { message('Le plan n’a pas pu être enregistré.', 'alerte'); return; }
+        plan = p; etat.enCours = null;
+        enregistrer(); message(`Plan importé : ${p.nom}`); racine('jour');
+      }))] };
   }
-  function vueRepas() {
-    const d = auj(), blocs = [el('h1', { text: 'Repas' })];
-    const texte = el('textarea', { id: 'repas-texte', rows: 4, placeholder: 'Exemple : une demi-baguette, 100 g de pastrami, un yaourt' });
-    blocs.push(carte(el('form', { onsubmit: (e) => {
-      e.preventDefault();
-      const t = texte.value.trim();
-      if (!t) { message('Décris ton repas d’abord.', true); return; }
-      etat.repas.push({ id: 'r' + Date.now().toString(36), date: d, texte: t.slice(0, 1000), lignes: null });
-      enregistrer(); message('Repas noté.'); afficher();
-    } }, el('label', { class: 'plein' }, 'Ce que tu as mangé. Le micro du clavier permet de le dicter.', texte),
-      el('button', { class: 'large', type: 'submit', text: 'Noter ce repas' }))));
-
-    const attente = etat.repas.filter((r) => !r.lignes);
-    if (attente.length) {
-      const reponse = el('textarea', { id: 'repas-reponse', rows: 3 });
-      blocs.push(carte(el('h2', { text: 'Réponse de Claude' }),
-        el('p', { class: 'discret', text: 'Envoie un repas à Claude avec son bouton, puis colle ici la ligne qu’il te renvoie.' }),
-        el('label', {}, 'Réponse à coller', reponse),
-        el('button', { class: 'large', type: 'button', text: 'Valider la réponse', onclick: () => appliquerReponse(reponse.value, attente.length === 1 ? attente[0] : null) })));
-    }
-
-    const duJour = etat.repas.filter((r) => r.date === d);
-    const totalJour = el('p'), majJour = () => { totalJour.textContent = point(`Aujourd’hui : ${resumeRepas(totalRepas(etat.repas, d))}`); };
-    if (duJour.length) { majJour(); blocs.push(totalJour); }
-    for (const r of duJour.slice().reverse()) {
-      const c = carte(el('p', { text: r.texte }));
-      if (!r.lignes) c.append(el('p', { class: 'pastille retard', text: 'À chiffrer' }), el('div', { class: 'rangee' },
-        el('button', { type: 'button', text: 'Envoyer à Claude', onclick: async () => {
-          const m = messageRepas(r);
-          try { if (navigator.share) await navigator.share({ text: m }); else { await navigator.clipboard.writeText(m); message('Demande copiée. Colle-la dans Claude.'); } }
-          catch (e) { if (e.name !== 'AbortError') message('L’envoi a été refusé par le téléphone.', true); }
-        } }),
-        el('button', { class: 'secondaire', type: 'button', text: 'Chiffrer à la main', onclick: () => { r.lignes = [{ nom: 'Repas entier', quantite: '', kcal: 0, proteines: 0 }]; enregistrer(); afficher(); } })));
-      else {
-        const total = el('p', { class: 'discret' });
-        const maj = () => { total.textContent = `Total : ${fr(r.lignes.reduce((s, l) => s + l.kcal, 0), 0)} kcal, ${fr(r.lignes.reduce((s, l) => s + l.proteines, 0), 0)} g de protéines`; };
-        r.lignes.forEach((l, i) => {
-          const saisie = (cle, max) => el('input', { id: `${r.id}-${cle}-${i}`, inputmode: 'numeric', autocomplete: 'off', value: String(l[cle]), oninput: (e) => { l[cle] = nombre(e.target.value, 0, max) || 0; enregistrer(); maj(); majJour(); } });
-          c.append(el('p', { text: l.nom + (l.quantite ? `, ${l.quantite}` : '') }), el('div', { class: 'rangee' }, champ('kcal', saisie('kcal', 5000)), champ('Protéines en g', saisie('proteines', 500))));
-        });
-        maj(); c.append(total);
-      }
-      c.append(el('button', { class: 'secondaire', type: 'button', text: 'Supprimer ce repas', onclick: (ev) => {
-        if (!ev.target.dataset.sur) { ev.target.dataset.sur = '1'; ev.target.textContent = 'Appuie encore pour confirmer'; return; }
-        etat.repas = etat.repas.filter((x) => x !== r); enregistrer(); afficher();
-      } }));
-      blocs.push(c);
-    }
-
-    const jours = [];
-    for (let i = 1; i <= 7; i++) { const k = iso(jour(d) - i), t = totalRepas(etat.repas, k); if (t.repas) jours.push(el('li', {}, el('span', { text: nomJour(k) }), el('span', { text: `${fr(t.kcal, 0)} kcal, ${fr(t.proteines, 0)} g` + (t.attente ? `, ${t.attente} à chiffrer` : '') }))); }
-    if (jours.length) blocs.push(carte(el('h2', { text: 'Sept derniers jours' }), el('ul', { class: 'liste' }, ...jours)));
-    blocs.push(el('button', { class: 'large secondaire', type: 'button', text: 'Retour à aujourd’hui', onclick: () => aller('jour') }));
-    return blocs;
-  }
-
-  // ----- Bibliothèque d'exercices -----
-  function vueBiblio() {
-    if (!biblio) { try { biblio = JSON.parse(localStorage.getItem(CLE_BIBLIO) || 'null'); } catch (e) { biblio = null; } }
-    const credit = el('p', { class: 'discret' }, BIBLIO.credit + ' ', el('a', { href: BIBLIO.lien, target: '_blank', rel: 'noopener', text: 'Source' }));
-    if (!biblio) {
-      if (!biblioEtat) chargerBiblio();
-      return [el('h1', { text: 'Bibliothèque' }), carte(biblioEtat === 'erreur'
-        ? [el('p', { text: 'La bibliothèque n’a pas pu être chargée. Vérifie ta connexion.' }), el('button', { class: 'large', type: 'button', text: 'Réessayer', onclick: () => { biblioEtat = ''; afficher(); } })]
-        : el('p', { class: 'discret', text: 'Chargement de la bibliothèque…' }))];
-    }
-    const e = fiche && biblio.find((q) => q.id === fiche);
-    if (e) {
-      const c = etat.enCours, enMuscu = c && plan.seances[c.id] && plan.seances[c.id].type === 'musculation';
-      return [el('h1', { text: e.nom }), carte(
-        el('p', { class: 'discret', text: [e.muscles.join(', '), e.materiel.join(', ')].filter(Boolean).join(' · ') }),
-        el('p', { text: e.desc }),
-        el('ol', { class: 'etapes' }, ...e.etapes.map((t) => el('li', { text: t }))),
-        /^https:\/\//.test(e.url || '') ? el('a', { class: 'bouton large', href: e.url, target: '_blank', rel: 'noopener', text: 'Voir l’animation' }) : null,
-        enMuscu ? el('button', { class: 'large', type: 'button', text: 'Ajouter à ma séance', onclick: () => {
-          const id = 'lib:' + e.id;
-          if (!(c.valeurs.ajouts || []).includes(id) && !plan.seances[c.id].exercices.some((q) => q.id === id)) c.valeurs.ajouts = (c.valeurs.ajouts || []).concat(id);
-          etat.noms[id] = e.nom; enregistrer(); message(`${e.nom} ajouté à la séance.`); aller('seance');
-        } }) : el('p', { class: 'discret', text: 'Commence une séance de musculation pour pouvoir y ajouter cet exercice.' }),
-        el('button', { class: 'large secondaire', type: 'button', text: 'Retour à la liste', onclick: () => { fiche = null; afficher(); } })), credit];
-    }
-    const muscles = [...new Set(biblio.flatMap((q) => q.muscles))].sort((a, b) => a.localeCompare(b, 'fr'));
-    const resultats = el('div', { class: 'resultats' });
-    const remplir = () => {
-      const trouves = chercher(biblio, recherche, muscleChoisi, 40);
-      resultats.textContent = '';
-      resultats.append(el('p', { class: 'discret', text: trouves.length === 40 ? 'Les 40 premiers résultats. Précise ta recherche pour en voir d’autres.' : `${trouves.length} exercice${trouves.length > 1 ? 's' : ''}.` }),
-        ...trouves.map((q) => el('button', { class: 'secondaire resultat', type: 'button', onclick: () => { fiche = q.id; afficher(); $('vue').scrollTop = 0; } },
-          el('strong', { text: q.nom }), el('span', { class: 'discret', text: q.muscles.join(', ') }))));
-    };
-    const select = el('select', { id: 'biblio-muscle', onchange: (ev) => { muscleChoisi = ev.target.value; remplir(); } }, el('option', { value: '', text: 'Tous les muscles' }), ...muscles.map((m) => el('option', { value: m, text: m })));
-    select.value = muscleChoisi;
-    remplir();
-    return [el('h1', { text: 'Bibliothèque' }), carte(el('div', { class: 'grille' },
-      champ('Chercher un exercice', el('input', { id: 'biblio-recherche', type: 'search', autocomplete: 'off', value: recherche, oninput: (ev) => { recherche = ev.target.value; remplir(); } })),
-      champ('Muscle', select)), el('p', { class: 'discret', text: `${biblio.length} exercices avec leur fiche en français.` }), resultats), credit];
-  }
-
-  // ----- Plus : plan et données -----
   // Répéter un palier, ou reprendre plus tôt dans le programme après un arrêt.
-  function carteReprise() {
+  function ecranReprise() {
     const sem = semaineDe(prog(), auj());
-    const bouger = (n) => { etat.decalage = (etat.decalage || 0) + n; etat.reports = {}; enregistrer(); message(`Tu es maintenant en semaine ${semaineDe(prog(), auj())}.`); afficher(); };
-    const bouton = (texte, n) => el('button', { class: 'large secondaire', type: 'button', text: texte, onclick: () => bouger(n) });
-    return carte(el('h2', { text: 'Reprendre après un arrêt' }),
-      el('p', { text: sem ? `Tu es en semaine ${sem} du programme.` : 'Le programme n’a pas encore commencé.' }),
-      plan.reprise ? el('p', { class: 'discret', text: plan.reprise }) : null,
-      sem > 1 ? bouton('Reculer d’une semaine', 1) : null,
-      sem > 2 ? bouton('Revenir à la semaine 1', sem - 1) : null,
-      sem && etat.decalage > 0 ? bouton('Avancer d’une semaine', -1) : null);
+    const bouger = (n) => agir(`Tu es en semaine ${sem - n}`, () => { etat.decalage = (etat.decalage || 0) + n; etat.reports = {}; });
+    const boutons = [sem > 1 ? bouton('Reculer d’une semaine', 'second', null, () => bouger(1)) : null, sem > 2 ? bouton('Revenir à la semaine 1', 'second', null, () => bouger(sem - 1)) : null, sem && etat.decalage > 0 ? bouton('Avancer d’une semaine', 'discret', null, () => bouger(-1)) : null].filter(Boolean);
+    return { titre: 'Reprendre', contenu: [bloc(titre(sem ? `Tu es en semaine ${sem}` : 'Le programme n’a pas commencé'), plan.reprise ? corps(plan.reprise) : null, sem === 1 && !boutons.length ? corps('Tu es déjà au début : rien à reculer.') : null), boutons.length ? bloc(el('div', { class: 'c-pile' }, ...boutons)) : null] };
+  }
+  const exporter = () => JSON.stringify({ app: 'suivi', plan: plan ? plan.nom : null, etat });
+  const sauve = () => { etat.sauvegarde = auj(); enregistrer(); };
+  const ecranDonnees = () => ({ titre: 'Envoyer à Claude', contenu: [bloc(corps('Copie tout, puis colle dans la conversation.'), bouton('Copier mes données', '', null, async () => {
+    try { await navigator.clipboard.writeText(exporter()); sauve(); message('Données copiées'); } catch (e) { message('Le téléphone a refusé la copie. Télécharge plutôt une sauvegarde.', 'alerte'); }
+  })), bloc(liste(ligne('info', 'Sauvegarder ou restaurer', '', () => aller('sauvegarde'))))] });
+  function ecranSauvegarde() {
+    const texte = saisieTexte('Sauvegarde à restaurer', 'Colle une sauvegarde', '', null, true);
+    return { titre: 'Sauvegarde', contenu: [
+      bloc(titre('Sauvegarder'), corps(etat.sauvegarde ? `Dernière sauvegarde ${ilYA(etat.sauvegarde)}.` : 'Tes données ne sont que sur ce téléphone.'), bouton('Télécharger une sauvegarde', '', null, () => {
+        const url = URL.createObjectURL(new Blob([exporter()], { type: 'application/json' }));
+        el('a', { href: url, download: `cap-68-${auj()}.json` }).click();
+        setTimeout(() => URL.revokeObjectURL(url), 10000);
+        sauve(); message('Sauvegarde téléchargée'); afficher();
+      })),
+      bloc(titre('Restaurer'), corps('Remplace tout ce qui est sur ce téléphone.'), texte, danger('Remplacer mes données', 'Oui, tout remplacer', () => {
+        let s; try { s = JSON.parse(texte.saisie.value); } catch (e) { message('Ce texte n’est pas une sauvegarde. Copie-le en entier.', 'alerte'); return; }
+        const donnees = s && s.etat ? s.etat : s;
+        if (!donnees || typeof donnees !== 'object' || (!donnees.v && !donnees.pesees)) { message('Ce texte n’est pas une sauvegarde de Cap 68.', 'alerte'); return; }
+        agir('Sauvegarde restaurée', () => { etat = migrer(donnees); }, () => racine('jour'));
+      }))] };
   }
 
-  function vuePlus() {
-    const zonePlan = el('textarea', { id: 'texte-plan', rows: 4, placeholder: 'Colle ici le plan envoyé par Claude' });
-    const zoneDonnees = el('textarea', { id: 'texte-donnees', rows: 4, placeholder: 'Colle ici une sauvegarde' });
-    const export_ = () => JSON.stringify({ app: 'suivi', plan: plan ? plan.nom : null, etat });
-    return [el('h1', { text: 'Plan et données' }),
-      carte(el('h2', { text: 'Bibliothèque d’exercices' }),
-        el('p', { class: 'discret', text: 'Cherche un exercice, lis sa fiche, ouvre son animation, ajoute-le à ta séance.' }),
-        el('button', { class: 'large', type: 'button', text: 'Ouvrir la bibliothèque', onclick: () => { fiche = null; aller('biblio'); } })),
-      carte(el('h2', { text: 'Envoyer mes données à Claude' }),
-        el('p', { class: 'discret', text: 'Copie tes données, puis colle-les dans la conversation. C’est aussi ta sauvegarde.' }),
-        el('button', { class: 'large', type: 'button', text: 'Copier mes données', onclick: async () => { try { await navigator.clipboard.writeText(export_()); message('Données copiées.'); } catch (e) { message('La copie a été refusée par le téléphone.', true); } } }),
-        el('a', { class: 'bouton large secondaire', download: `suivi-${auj()}.json`, href: 'data:application/json;charset=utf-8,' + encodeURIComponent(export_()), text: 'Télécharger un fichier de sauvegarde' })),
-      ...(plan ? [carteReprise()] : []),
-      carte(el('h2', { text: 'Plan' }),
-        el('p', { text: plan ? `Plan chargé : ${plan.nom}.` : 'Aucun plan chargé.' }),
-        el('p', { class: 'discret', text: 'Quand ton plan change, Claude t’envoie un nouveau plan. Colle-le ici : tes données sont conservées.' }),
-        zonePlan,
-        el('button', { class: 'large', type: 'button', text: 'Importer ce plan', onclick: () => {
-          let p; try { p = JSON.parse(zonePlan.value); } catch (e) { message('Ce texte n’est pas un plan lisible. Copie-le en entier.', true); return; }
-          const err = validerPlan(p);
-          if (err.length) { message('Plan refusé : ' + err[0], true); return; }
-          plan = p; etat.enCours = null;
-          try { localStorage.setItem(CLE_PLAN, JSON.stringify(p)); } catch (e) { message('Le plan n’a pas pu être enregistré.', true); return; }
-          enregistrer(); message(`Plan « ${p.nom} » importé.`); aller('jour');
-        } })),
-      carte(el('h2', { text: 'Restaurer une sauvegarde' }),
-        el('p', { class: 'discret', text: 'Remplace toutes les données de ce téléphone par celles de la sauvegarde.' }),
-        zoneDonnees,
-        el('button', { class: 'large secondaire', type: 'button', text: 'Restaurer', onclick: (ev) => {
-          let s; try { s = JSON.parse(zoneDonnees.value); } catch (e) { message('Ce texte n’est pas une sauvegarde lisible.', true); return; }
-          const donnees = s && s.etat ? s.etat : s;
-          if (!donnees || typeof donnees !== 'object' || (!donnees.v && !donnees.pesees)) { message('Ce texte n’est pas une sauvegarde de l’app.', true); return; }
-          if (!ev.target.dataset.sur) { ev.target.dataset.sur = '1'; ev.target.textContent = 'Appuie encore pour remplacer mes données'; return; }
-          etat = migrer(donnees); enregistrer(); message('Sauvegarde restaurée.'); aller('jour');
-        } }))];
-  }
+  const ECRANS = { jour: ecranJour, semaine: ecranSemaine, seances: ecranSeances, noter: ecranNoter, mesures: ecranMesures, mesure: ecranMesure,
+    repas: ecranRepas, repasEnvoi: ecranRepasEnvoi, repasDetail: ecranRepasDetail, repasLigne: ecranRepasLigne, repasSemaine: ecranRepasSemaine,
+    apercu: ecranApercu, serie: ecranSerie, remplacer: ecranRemplacer, consigne: ecranConsigne, faire: ecranFaire, bilan: ecranBilan,
+    exercices: ecranExercices, muscles: ecranMuscles, fiche: ecranFiche,
+    progres: ecranProgres, force: ecranForce, forceChoix: ecranForceChoix, douleur: ecranDouleur, zones: ecranZones, tests: ecranTests, test: ecranTest, journal: ecranJournal,
+    figures: ecranFigures, famille: ecranFamille, figure: ecranFigure,
+    reglages: ecranReglages, plan: ecranPlan, reprise: ecranReprise, donnees: ecranDonnees, sauvegarde: ecranSauvegarde };
 
+  // Une app laissée ouverte la veille se remet au bon jour quand on y revient.
+  let jourAffiche = auj();
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && auj() !== jourAffiche) { jourAffiche = auj(); if (!enSaisie()) afficher(); } });
   afficher();
   chargerPlan().then((nouveau) => { if (nouveau && !etat.enCours) afficher(); });
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
