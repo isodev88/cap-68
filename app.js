@@ -38,16 +38,23 @@ function prevu(plan, date) {
   return seance ? { id, seance, option: typeof v === 'object' && !!v.option } : null;
 }
 
-// Moyenne des valeurs {date: nombre} sur les 7 jours qui se terminent à la date donnée.
-function moyenne7(valeurs, date) {
+// Le même plan, commencé plus tard : sert à répéter un palier ou à reprendre après un arrêt.
+function decaler(plan, semaines) { return semaines ? Object.assign({}, plan, { debut: iso(jour(plan.debut) + 7 * semaines) }) : plan; }
+// Séances faites entre deux dates ; une routine ne compte que si le plan le dit (compte).
+function seancesFaites(plan, journal, du, au) {
+  return journal.filter((e) => e.date >= du && e.date <= au && (e.type !== 'routine' || (plan.seances[e.seance] || {}).compte)).length;
+}
+
+// Moyenne (null sous min valeurs) des valeurs {date: nombre} sur les 7 jours qui se terminent à la date donnée.
+function moyenne7(valeurs, date, min) {
   const fin = jour(date);
   const v = Object.keys(valeurs || {}).filter((k) => jour(k) > fin - 7 && jour(k) <= fin).map((k) => valeurs[k]);
-  return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null;
+  return v.length >= (min || 1) ? v.reduce((a, b) => a + b, 0) / v.length : null;
 }
 
 // Variation par semaine sur 21 jours, dans le sens de l'objectif (positif = on avance), ou null.
-function rythme(valeurs, date, jalons) {
-  const a = moyenne7(valeurs, iso(jour(date) - 21)), b = moyenne7(valeurs, date);
+function rythme(valeurs, date, jalons, min) {
+  const a = moyenne7(valeurs, iso(jour(date) - 21), min), b = moyenne7(valeurs, date, min);
   if (a === null || b === null) return null;
   const baisse = jalons[jalons.length - 1][1] < jalons[0][1];
   return (baisse ? a - b : b - a) / 3;
@@ -56,7 +63,7 @@ function rythme(valeurs, date, jalons) {
 function conseil(objectif, r, date) {
   const regle = objectif.rythme;
   if (!regle) return '';
-  if (r === null) return 'Le rythme se calcule après trois semaines de mesures.';
+  if (r === null) return 'Le rythme se calcule après trois semaines de mesures' + (regle.mesures_min ? `, avec au moins ${regle.mesures_min} mesures par semaine.` : '.');
   if (regle.max !== undefined && r > regle.max) return regle.trop_rapide || 'Rythme plus rapide que prévu.';
   const sansMin = (regle.mois_sans_minimum || []).includes(+date.slice(5, 7));
   if (regle.min !== undefined && r < regle.min && !sansMin) return regle.trop_lent || 'Rythme plus lent que prévu.';
@@ -189,7 +196,7 @@ function validerPlan(p) {
 }
 
 // Données vides, et reprise des données de la première version de l'app.
-function etatVide() { return { v: 2, mesures: {}, journal: [], douleurs: [], tests: [], reports: {}, noms: {}, figures: {}, figuresActives: null, enCours: null, maj: null }; }
+function etatVide() { return { v: 2, mesures: {}, journal: [], douleurs: [], tests: [], reports: {}, noms: {}, figures: {}, figuresActives: null, enCours: null, decalage: 0, maj: null }; }
 function migrer(ancien) {
   if (ancien && ancien.v === 2) return Object.assign(etatVide(), ancien);
   const e = etatVide();
@@ -204,7 +211,7 @@ function migrer(ancien) {
   return e;
 }
 
-if (typeof module !== 'undefined') module.exports = { jour, iso, interpole, semaineDe, prevu, moyenne7, rythme, conseil, dernierePerf, fourchette, chargeConseillee, unRM, forceParDate, record, effectif, prochainJourLibre, chercher, etatFigure, validerPlan, migrer, etatVide };
+if (typeof module !== 'undefined') module.exports = { decaler, seancesFaites, jour, iso, interpole, semaineDe, prevu, moyenne7, rythme, conseil, dernierePerf, fourchette, chargeConseillee, unRM, forceParDate, record, effectif, prochainJourLibre, chercher, etatFigure, validerPlan, migrer, etatVide };
 
 // ---------- Interface ----------
 if (typeof document !== 'undefined') (async function () {
@@ -295,6 +302,7 @@ if (typeof document !== 'undefined') (async function () {
     v.append(...({ jour: vueJour, seance: vueSeance, suivi: vueSuivi, plus: vuePlus, biblio: vueBiblio, figures: vueFigures })[vue]());
   }
 
+  const prog = () => decaler(plan, etat.decalage);
   const nomMesure = (id) => (plan.mesures.find((m) => m.id === id) || { nom: id, unite: '' });
   const nomJour = (d) => `${JOURS[jourSemaine(d)].toLowerCase()} ${dateCourte(d)}`;
   const point = (t) => (t.endsWith('.') ? t : t + '.');
@@ -308,27 +316,19 @@ if (typeof document !== 'undefined') (async function () {
     for (const o of plan.objectifs || []) {
       const m = nomMesure(o.mesure), valeurs = etat.mesures[o.mesure] || {};
       const moy = moyenne7(valeurs, d), cible = interpole(o.jalons, d);
-      const baisse = o.jalons[o.jalons.length - 1][1] < o.jalons[0][1];
-      let texte = 'Aucune mesure cette semaine', classe = 'pastille';
-      if (moy !== null) {
-        const retard = baisse ? moy - cible : cible - moy;
-        texte = Math.abs(retard) < 0.5 ? 'Sur la courbe' : retard > 0 ? `${fr(retard)} ${m.unite} de retard sur le plan` : `${fr(-retard)} ${m.unite} d’avance`;
-        classe = 'pastille ' + (retard > 1.5 ? 'retard' : 'bien');
-      }
-      const r = rythme(valeurs, d, o.jalons);
+      const r = rythme(valeurs, d, o.jalons, (o.rythme || {}).mesures_min);
       blocs.push(carte(
         el('div', { class: 'chiffres' },
           el('div', {}, el('span', { text: `${m.nom}, moyenne sur 7 jours` }), el('strong', { text: moy === null ? '–' : `${fr(moy)} ${m.unite}` })),
-          el('div', {}, el('span', { text: 'Le plan aujourd’hui' }), el('strong', { text: `${fr(cible)} ${m.unite}` }))),
-        el('span', { class: classe, text: texte }),
+          el('div', {}, el('span', { text: 'Repère du plan' }), el('strong', { text: `${fr(cible)} ${m.unite}` }))),
         el('p', { class: 'discret espace', text: (r === null ? '' : `Sur 3 semaines : ${fr(r, 2)} ${m.unite} par semaine. `) + conseil(o, r, d) })));
     }
     const quotidiennes = plan.mesures.filter((m) => m.quotidien);
     if (quotidiennes.length) blocs.push(carte(el('h2', { text: 'Mesures du jour' }), ...quotidiennes.map((m) => formulaireMesure(m))));
 
-    const p = effectif(plan, etat.reports, d), sem = semaineDe(plan, d), fait = etat.journal.filter((e) => e.date === d);
+    const p = effectif(prog(), etat.reports, d), sem = semaineDe(prog(), d), fait = etat.journal.filter((e) => e.date === d);
     const c = carte(el('p', { class: 'discret', text: JOURS[new Date().getDay()] + (sem ? `, semaine ${sem}` : '') }));
-    if (p && p.avant) c.append(el('h2', { text: `Le programme commence le ${dateCourte(plan.debut)}` }));
+    if (p && p.avant) c.append(el('h2', { text: `Le programme commence le ${dateCourte(prog().debut)}` }));
     else if (p && p.fin) c.append(el('h2', { text: 'Le programme est terminé' }), el('p', { text: 'Demande la suite à Claude, puis importe le nouveau plan dans l’onglet Plus.' }));
     else if (!p) c.append(el('h2', { text: 'Repos' }), el('p', { text: plan.repos || '' }));
     else if (p.reporteAu) c.append(el('h2', { text: 'Repos' }), el('p', { text: point(`Séance reportée à ${nomJour(p.reporteAu)}`) }),
@@ -336,16 +336,21 @@ if (typeof document !== 'undefined') (async function () {
     else c.append(el('h2', { text: p.seance.nom + (p.option ? ' (en option)' : '') }), el('p', { text: p.seance.consigne || '' }),
       el('button', { class: 'large', type: 'button', text: etat.enCours ? 'Reprendre la séance' : 'Commencer la séance', onclick: () => { if (!etat.enCours) demarrer(p.id); aller('seance'); } }));
     if (p && p.reportDe) c.append(el('p', { class: 'discret', text: point(`Séance reportée de ${nomJour(p.reportDe)}`) }));
-    const libre = p && p.id && !p.option && !p.reportDe && !fait.length && !etat.enCours ? prochainJourLibre(plan, etat.reports, d) : null;
+    const libre = p && p.id && !p.option && !p.reportDe && !fait.length && !etat.enCours ? prochainJourLibre(prog(), etat.reports, d) : null;
     if (libre) c.append(el('button', { class: 'large secondaire', type: 'button', text: `Reporter à ${nomJour(libre)}`, onclick: () => { etat.reports[d] = libre; enregistrer(); message(point(`Séance reportée à ${nomJour(libre)}`)); afficher(); } }));
     if (fait.length) c.append(el('p', { class: 'pastille bien espace', text: `Fait aujourd’hui : ${fait.map((e) => e.nom).join(', ')}` }));
     if (sem) {
       const lundi = jour(d) - ((jourSemaine(d) + 6) % 7);
       let prevues = 0, faites = 0;
-      for (let i = 0; i < 7; i++) { const k = iso(lundi + i), q = effectif(plan, etat.reports, k); if (q && q.id && !q.option) prevues++; faites += etat.journal.filter((e) => e.date === k).length; }
+      for (let i = 0; i < 7; i++) { const k = iso(lundi + i), q = effectif(prog(), etat.reports, k); if (q && q.id && !q.option) prevues++; faites += seancesFaites(plan, etat.journal, k, k); }
       c.append(el('p', { class: 'discret espace', text: `Cette semaine : ${faites} séance${faites > 1 ? 's' : ''} faite${faites > 1 ? 's' : ''} sur ${prevues} prévue${prevues > 1 ? 's' : ''}.` }));
     }
-    blocs.push(c);
+    for (const b of plan.objectifs_seances || []) {
+      if (sem < b.semaines[0] || sem > b.semaines[1]) continue;
+      const n = seancesFaites(plan, etat.journal, iso(jour(plan.debut) + 7 * (b.semaines[0] - 1)), d);
+      c.append(el('p', { text: `Semaines ${b.semaines[0]} à ${b.semaines[1]} : ${n} séance${n > 1 ? 's' : ''} faite${n > 1 ? 's' : ''}, objectif ${b.cible}.` }));
+    }
+    blocs.splice(1, 0, c);
     return blocs;
   }
 
@@ -384,7 +389,7 @@ if (typeof document !== 'undefined') (async function () {
     const c = etat.enCours;
     if (!c || !plan.seances[c.id]) {
       const select = el('select', { id: 'choix-seance' }, ...Object.entries(plan.seances).map(([id, s]) => el('option', { value: id, text: s.nom + (s.type === 'musculation' ? ` (${s.exercices.length} exercices)` : '') })));
-      const p = effectif(plan, etat.reports, auj());
+      const p = effectif(prog(), etat.reports, auj());
       if (p && p.id) select.value = p.id;
       return [el('h1', { text: 'Séance' }), carte(el('p', { class: 'discret', text: 'Aucune séance en cours. Choisis celle que tu veux faire.' }),
         el('form', { onsubmit: (e) => { e.preventDefault(); demarrer(select.value); afficher(); } }, champ('Séance', select), el('button', { type: 'submit', text: 'Commencer' })))];
@@ -408,7 +413,7 @@ if (typeof document !== 'undefined') (async function () {
             saisie(`${e.id}-${i}-reps`, { inputmode: 'numeric', placeholder: 'rép.', 'aria-label': `${x.nom}, série ${i + 1}, répétitions` })));
         }
         blocs.push(carte(el('h2', { text: x.nom }),
-          el('p', { class: 'discret', text: `${e.series} séries de ${e.reps}.` + (x.consigne ? ' ' + x.consigne : '') }),
+          el('p', { class: 'discret', text: `${e.series} série${e.series > 1 ? 's' : ''} de ${e.reps}.` + (x.consigne ? ' ' + x.consigne : '') }),
           el('p', { class: 'discret', text: avant ? `Dernière fois (${dateCourte(avant.date)}) : ${avant.series.map((q) => `${q.kg ? fr(q.kg) + ' kg × ' : ''}${q.reps}`).join(', ')}` : 'Première fois : commence léger.' }),
           conseille ? el('p', { class: 'pastille bien', text: `Aujourd’hui : ${fr(conseille.kg, 2)} kg. ${conseille.raison}` }) : null,
           ...lignes,
@@ -659,6 +664,19 @@ if (typeof document !== 'undefined') (async function () {
   }
 
   // ----- Plus : plan et données -----
+  // Répéter un palier, ou reprendre plus tôt dans le programme après un arrêt.
+  function carteReprise() {
+    const sem = semaineDe(prog(), auj());
+    const bouger = (n) => { etat.decalage = (etat.decalage || 0) + n; etat.reports = {}; enregistrer(); message(`Tu es maintenant en semaine ${semaineDe(prog(), auj())}.`); afficher(); };
+    const bouton = (texte, n) => el('button', { class: 'large secondaire', type: 'button', text: texte, onclick: () => bouger(n) });
+    return carte(el('h2', { text: 'Reprendre après un arrêt' }),
+      el('p', { text: sem ? `Tu es en semaine ${sem} du programme.` : 'Le programme n’a pas encore commencé.' }),
+      plan.reprise ? el('p', { class: 'discret', text: plan.reprise }) : null,
+      sem > 1 ? bouton('Reculer d’une semaine', 1) : null,
+      sem > 2 ? bouton('Revenir à la semaine 1', sem - 1) : null,
+      sem && etat.decalage > 0 ? bouton('Avancer d’une semaine', -1) : null);
+  }
+
   function vuePlus() {
     const zonePlan = el('textarea', { id: 'texte-plan', rows: 4, placeholder: 'Colle ici le plan envoyé par Claude' });
     const zoneDonnees = el('textarea', { id: 'texte-donnees', rows: 4, placeholder: 'Colle ici une sauvegarde' });
@@ -671,6 +689,7 @@ if (typeof document !== 'undefined') (async function () {
         el('p', { class: 'discret', text: 'Copie tes données, puis colle-les dans la conversation. C’est aussi ta sauvegarde.' }),
         el('button', { class: 'large', type: 'button', text: 'Copier mes données', onclick: async () => { try { await navigator.clipboard.writeText(export_()); message('Données copiées.'); } catch (e) { message('La copie a été refusée par le téléphone.', true); } } }),
         el('a', { class: 'bouton large secondaire', download: `suivi-${auj()}.json`, href: 'data:application/json;charset=utf-8,' + encodeURIComponent(export_()), text: 'Télécharger un fichier de sauvegarde' })),
+      ...(plan ? [carteReprise()] : []),
       carte(el('h2', { text: 'Plan' }),
         el('p', { text: plan ? `Plan chargé : ${plan.nom}.` : 'Aucun plan chargé.' }),
         el('p', { class: 'discret', text: 'Quand ton plan change, Claude t’envoie un nouveau plan. Colle-le ici : tes données sont conservées.' }),
