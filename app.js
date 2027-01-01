@@ -1,300 +1,476 @@
-// Suivi 2027 : logique du plan (fonctions pures, testées avec Node) puis interface.
+// Moteur général de suivi sportif. Tout ce qui est propre à une personne (objectifs, programme,
+// exercices, tests) vient du plan, un fichier de données importable. Le code ne contient aucun plan.
 'use strict';
 
-// ---------- Plan ----------
-const DEPART = '2027-01-01';
-// Poids visé à la fin de chaque mois (scénario ambitieux du plan).
-const JALONS = [
-  ['2027-01-01', 88], ['2027-01-31', 86], ['2027-02-28', 84], ['2027-03-31', 82],
-  ['2027-04-30', 81], ['2027-05-31', 79], ['2027-06-30', 77], ['2027-07-31', 75],
-  ['2027-08-31', 74], ['2027-09-30', 72], ['2027-10-31', 70], ['2027-11-30', 69],
-  ['2027-12-31', 68],
-];
-const ZONE = { bas: 68, haut: 72 };
-const SEMAINE_1 = '2027-01-04'; // lundi de la première semaine d'entraînement
-const JOURS = ['Dimanche', 'Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi'];
-
+// ---------- Fonctions pures (testées avec Node) ----------
 const jour = (iso) => Math.round(Date.UTC(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.slice(8, 10)) / 86400000);
 const iso = (n) => new Date(n * 86400000).toISOString().slice(0, 10);
+const jourSemaine = (date) => new Date(jour(date) * 86400000).getUTCDay();
 
-// Poids prévu par le plan à une date, par interpolation entre deux jalons.
-function poidsPlan(date) {
+// Valeur prévue à une date, par interpolation entre deux jalons [date, valeur].
+function interpole(jalons, date) {
   const d = jour(date);
-  if (d <= jour(JALONS[0][0])) return JALONS[0][1];
-  for (let i = 1; i < JALONS.length; i++) {
-    const a = jour(JALONS[i - 1][0]), b = jour(JALONS[i][0]);
-    if (d <= b) return JALONS[i - 1][1] + (JALONS[i][1] - JALONS[i - 1][1]) * (d - a) / (b - a);
+  if (d <= jour(jalons[0][0])) return jalons[0][1];
+  for (let i = 1; i < jalons.length; i++) {
+    const a = jour(jalons[i - 1][0]), b = jour(jalons[i][0]);
+    if (d <= b) return jalons[i - 1][1] + (jalons[i][1] - jalons[i - 1][1]) * (d - a) / (b - a);
   }
-  return JALONS[JALONS.length - 1][1];
+  return jalons[jalons.length - 1][1];
 }
 
-// Numéro de semaine d'entraînement (1 = semaine du lundi 4 janvier), 0 avant.
-function semaine(date) {
-  const n = Math.floor((jour(date) - jour(SEMAINE_1)) / 7) + 1;
+// Numéro de semaine du programme (1 = semaine de plan.debut), 0 avant le début.
+function semaineDe(plan, date) {
+  const n = Math.floor((jour(date) - jour(plan.debut)) / 7) + 1;
   return n < 1 ? 0 : n;
 }
 
-// Séance prévue un jour donné, ou null pour un jour de repos.
-function seancePrevue(date) {
-  const s = semaine(date);
-  const j = new Date(jour(date) * 86400000).getUTCDay();
-  if (s === 0) return null;
-  if (s > 13) return { titre: 'Phase suivante', detail: 'À détailler avec Claude après les tests de fin mars.', option: true };
-  const series = s <= 2 ? '2 séries' : '3 séries';
-  if (j === 2) return { titre: 'Force A', detail: `Squat, développé au sol avec haltères, rowing, gainage (${series} de 8 à 12). Puis 15 min de rameur facile.` };
-  if (j === 5) return { titre: 'Force B', detail: `Soulevé de terre roumain, tirage vertical prise neutre, fentes, tirage visage, rotations externes (${series} de 8 à 12). Puis 15 min de vélo facile.` };
-  if (j === 0) return { titre: 'Tapis en pente', detail: s <= 2 ? '30 min à 5 % de pente, en pouvant parler.' : '45 à 60 min, pente de 5 à 10 %, puis 10 min d’appuis et d’équilibre.' };
-  if (j === 3 && s >= 3) {
-    if (s <= 6) return { titre: 'Rameur doux', detail: '30 min à allure régulière, en pouvant parler.' };
-    if (s <= 8) return { titre: 'HIIT', detail: 'Vélo ou rameur : 8 min faciles, 6 fois 1 min soutenue et 1 min 30 facile, 7 min faciles.' };
-    return { titre: 'HIIT sprint', detail: 'Vélo ou rameur : 8 min faciles, 8 fois 20 s de sprint et 1 min 40 facile, 6 min faciles.' };
-  }
-  if (j === 6 && s >= 5) return { titre: 'RPM', detail: 'Environ 45 min, résistance modérée. Après l’avis du médecin.' };
-  if (j === 1 && s >= 9) return { titre: 'Rameur doux', detail: '30 min faciles, seulement si tu récupères bien.', option: true };
-  return null;
+// Ce que le programme prévoit un jour donné :
+// {avant:true} | {fin:true} | null (repos) | {id, seance, option}
+function prevu(plan, date) {
+  const s = semaineDe(plan, date);
+  if (s === 0) return { avant: true };
+  const bloc = (plan.programme || []).find((b) => s >= b.semaines[0] && s <= b.semaines[1]);
+  if (!bloc) return { fin: true };
+  const v = bloc.jours[String(jourSemaine(date))];
+  if (!v) return null;
+  const id = typeof v === 'string' ? v : v.seance;
+  const seance = plan.seances[id];
+  return seance ? { id, seance, option: typeof v === 'object' && !!v.option } : null;
 }
 
-// Moyenne des pesées sur les 7 jours qui se terminent à la date donnée.
-function moyenne7(pesees, date) {
+// Moyenne des valeurs {date: nombre} sur les 7 jours qui se terminent à la date donnée.
+function moyenne7(valeurs, date) {
   const fin = jour(date);
-  const v = Object.keys(pesees).filter((k) => jour(k) > fin - 7 && jour(k) <= fin).map((k) => pesees[k]);
+  const v = Object.keys(valeurs || {}).filter((k) => jour(k) > fin - 7 && jour(k) <= fin).map((k) => valeurs[k]);
   return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null;
 }
 
-// Rythme en kg par semaine sur les 21 derniers jours (positif = perte), ou null.
-function rythme(pesees, date) {
-  const a = moyenne7(pesees, iso(jour(date) - 21)), b = moyenne7(pesees, date);
-  return a === null || b === null ? null : (a - b) / 3;
+// Variation par semaine sur 21 jours, dans le sens de l'objectif (positif = on avance), ou null.
+function rythme(valeurs, date, jalons) {
+  const a = moyenne7(valeurs, iso(jour(date) - 21)), b = moyenne7(valeurs, date);
+  if (a === null || b === null) return null;
+  const baisse = jalons[jalons.length - 1][1] < jalons[0][1];
+  return (baisse ? a - b : b - a) / 3;
 }
 
-function conseil(r, date) {
-  if (r === null) return 'Continue les pesées : le rythme se calcule après trois semaines.';
-  const mois = +date.slice(5, 7);
-  const doux = [4, 8, 11, 12].includes(mois);
-  if (r > 0.9) return 'Tu perds trop vite : ajoute 200 kcal par jour.';
-  if (r < 0.3 && !doux) return 'Perte trop lente : 150 kcal de moins par jour, ou 2 000 pas de plus.';
-  return 'Rythme dans la cible : ne change rien.';
+function conseil(objectif, r, date) {
+  const regle = objectif.rythme;
+  if (!regle) return '';
+  if (r === null) return 'Le rythme se calcule après trois semaines de mesures.';
+  if (regle.max !== undefined && r > regle.max) return regle.trop_rapide || 'Rythme plus rapide que prévu.';
+  const sansMin = (regle.mois_sans_minimum || []).includes(+date.slice(5, 7));
+  if (regle.min !== undefined && r < regle.min && !sansMin) return regle.trop_lent || 'Rythme plus lent que prévu.';
+  return regle.bon || 'Rythme dans la cible.';
 }
 
-if (typeof module !== 'undefined') module.exports = { poidsPlan, semaine, seancePrevue, moyenne7, rythme, conseil, jour, iso };
+// Dernière fois qu'un exercice a été fait avant une date : {date, series:[{kg, reps}]} ou null.
+function dernierePerf(journal, exId, avant) {
+  for (let i = journal.length - 1; i >= 0; i--) {
+    const e = journal[i];
+    if (avant && e.date >= avant) continue;
+    const series = (e.series || []).filter((s) => s.ex === exId);
+    if (series.length) return { date: e.date, series };
+  }
+  return null;
+}
+
+// Vérifie un plan avant de l'accepter. Renvoie la liste des problèmes (vide si le plan est utilisable).
+function validerPlan(p) {
+  const err = [];
+  if (!p || typeof p !== 'object') return ['Le texte n’est pas un plan.'];
+  if (!p.nom) err.push('Il manque le nom du plan.');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(p.debut || '')) err.push('La date de début est absente ou mal écrite.');
+  if (!Array.isArray(p.mesures) || !p.mesures.length) err.push('Il faut au moins une mesure.');
+  if (!p.seances || typeof p.seances !== 'object') err.push('Il manque les séances.');
+  if (!Array.isArray(p.programme)) err.push('Il manque le programme.');
+  if (err.length) return err;
+  const mesures = new Set(p.mesures.map((m) => m.id));
+  const exos = new Set((p.exercices || []).map((e) => e.id));
+  const activites = new Set((p.activites || []).map((a) => a.id));
+  for (const o of p.objectifs || []) {
+    if (!mesures.has(o.mesure)) err.push(`Objectif sur une mesure inconnue : ${o.mesure}.`);
+    if (!Array.isArray(o.jalons) || o.jalons.length < 2) err.push(`L’objectif ${o.mesure} a besoin d’au moins deux jalons.`);
+  }
+  for (const [id, s] of Object.entries(p.seances)) {
+    if (s.type === 'musculation') for (const e of s.exercices || []) { if (!exos.has(e.id)) err.push(`Séance ${id} : exercice inconnu ${e.id}.`); }
+    else if (s.type === 'activite') { if (!activites.has(s.activite)) err.push(`Séance ${id} : activité inconnue ${s.activite}.`); }
+    else err.push(`Séance ${id} : type inconnu.`);
+  }
+  for (const b of p.programme) {
+    if (!Array.isArray(b.semaines) || b.semaines.length !== 2) { err.push('Un bloc du programme n’a pas ses semaines.'); continue; }
+    for (const v of Object.values(b.jours || {})) {
+      const id = typeof v === 'string' ? v : v.seance;
+      if (!p.seances[id]) err.push(`Le programme cite une séance inconnue : ${id}.`);
+    }
+  }
+  return err;
+}
+
+// Données vides, et reprise des données de la première version de l'app.
+function etatVide() { return { v: 2, mesures: {}, journal: [], douleurs: [], tests: [], enCours: null, maj: null }; }
+function migrer(ancien) {
+  if (ancien && ancien.v === 2) return Object.assign(etatVide(), ancien);
+  const e = etatVide();
+  if (!ancien) return e;
+  if (ancien.pesees && Object.keys(ancien.pesees).length) e.mesures.poids = Object.assign({}, ancien.pesees);
+  for (const [d, m] of Object.entries(ancien.mesures || {})) {
+    if (m.taille) (e.mesures.taille = e.mesures.taille || {})[d] = m.taille;
+    if (m.grasse) (e.mesures.grasse = e.mesures.grasse || {})[d] = m.grasse;
+  }
+  for (const [d, titre] of Object.entries(ancien.seances || {})) e.journal.push({ date: d, nom: String(titre), type: 'libre' });
+  e.journal.sort((a, b) => (a.date < b.date ? -1 : 1));
+  return e;
+}
+
+if (typeof module !== 'undefined') module.exports = { jour, iso, interpole, semaineDe, prevu, moyenne7, rythme, conseil, dernierePerf, validerPlan, migrer, etatVide };
 
 // ---------- Interface ----------
-if (typeof document !== 'undefined') (function () {
-  const CLE = 'suivi2027';
+if (typeof document !== 'undefined') (async function () {
+  const CLE = 'suivi2027', CLE_PLAN = 'suivi2027:plan';
+  const JOURS = ['Dimanche', 'Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi'];
+  const ZONES = ['Cou', 'Épaule gauche', 'Épaule droite', 'Coude', 'Poignet', 'Haut du dos', 'Bas du dos', 'Hanche', 'Genou gauche', 'Genou droit', 'Cheville', 'Pied', 'Autre'];
   const $ = (id) => document.getElementById(id);
-  const fr = (n, d = 1) => n.toLocaleString('fr-FR', { minimumFractionDigits: d, maximumFractionDigits: d });
+  const fr = (n, d = 1) => Number(n).toLocaleString('fr-FR', { minimumFractionDigits: 0, maximumFractionDigits: d });
   const auj = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
+  const dateCourte = (d) => new Date(jour(d) * 86400000).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+  const nombre = (texte, min, max) => { const v = parseFloat(String(texte).replace(',', '.')); return Number.isFinite(v) && v >= min && v <= max ? Math.round(v * 100) / 100 : null; };
 
-  let etat = { pesees: {}, seances: {}, mesures: {}, maj: null };
-  let sync = { proprietaire: '', depot: '', jeton: '' };
-  try { etat = Object.assign(etat, JSON.parse(localStorage.getItem(CLE) || '{}')); } catch (e) { /* données illisibles : on repart à vide */ }
-  try { sync = Object.assign(sync, JSON.parse(localStorage.getItem(CLE + ':sync') || '{}')); } catch (e) { /* idem */ }
+  // Petit constructeur d'éléments : tout passe par textContent, jamais par du HTML.
+  function el(tag, props, ...enfants) {
+    const e = document.createElement(tag);
+    for (const [k, v] of Object.entries(props || {})) {
+      if (v === undefined || v === null || v === false) continue;
+      if (k === 'text') e.textContent = v;
+      else if (k === 'class') e.className = v;
+      else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+      else if (k === 'value') e.value = v;
+      else e.setAttribute(k, v === true ? '' : v);
+    }
+    for (const c of enfants.flat()) if (c) e.append(c);
+    return e;
+  }
+  const carte = (...enfants) => el('div', { class: 'carte' }, ...enfants);
+  const champ = (libelle, input) => el('label', {}, libelle, input);
+
+  let etat = etatVide();
+  try { etat = migrer(JSON.parse(localStorage.getItem(CLE) || 'null')); } catch (e) { /* données illisibles : on repart à vide */ }
+  let plan = null;
+  try { const p = JSON.parse(localStorage.getItem(CLE_PLAN) || 'null'); if (p && !validerPlan(p).length) plan = p; } catch (e) { /* plan illisible */ }
+  if (!plan) {
+    try { const p = await (await fetch('plan.json', { cache: 'no-store' })).json(); if (!validerPlan(p).length) { plan = p; localStorage.setItem(CLE_PLAN, JSON.stringify(p)); } } catch (e) { /* hors connexion au premier lancement */ }
+  }
+
+  let vue = 'jour', mesureSuivie = null, exoSuivi = null, minuteur = null;
 
   function enregistrer() {
     etat.maj = new Date().toISOString();
-    try { localStorage.setItem(CLE, JSON.stringify(etat)); } catch (e) { message('L’enregistrement sur le téléphone a échoué.', true); return; }
-    afficher();
-    if (sync.jeton) envoyer(true);
+    try { localStorage.setItem(CLE, JSON.stringify(etat)); return true; } catch (e) { message('L’enregistrement sur le téléphone a échoué.', true); return false; }
   }
-
   function message(texte, erreur) {
     const m = $('message');
     m.textContent = texte;
     m.className = erreur ? 'message erreur' : 'message';
     m.hidden = false;
     clearTimeout(message.t);
-    message.t = setTimeout(() => { m.hidden = true; }, 5000);
+    message.t = setTimeout(() => { m.hidden = true; }, 4500);
   }
+  function aller(nom) { vue = nom; afficher(); $('vue').scrollTop = 0; }
+  for (const b of document.querySelectorAll('nav button')) b.addEventListener('click', () => aller(b.dataset.vue));
 
-  // ----- Onglets -----
-  function onglet(nom) {
-    for (const s of document.querySelectorAll('main > section')) s.hidden = s.id !== 'vue-' + nom;
-    for (const b of document.querySelectorAll('nav button')) b.setAttribute('aria-current', b.dataset.vue === nom ? 'page' : 'false');
-  }
-  for (const b of document.querySelectorAll('nav button')) b.addEventListener('click', () => onglet(b.dataset.vue));
-
-  // ----- Affichage -----
   function afficher() {
-    const d = auj();
-    const m = moyenne7(etat.pesees, d), plan = poidsPlan(d);
-    $('moyenne').textContent = m === null ? '–' : fr(m) + ' kg';
-    $('plan').textContent = fr(plan) + ' kg';
-    const ecart = $('ecart');
-    if (m === null) { ecart.textContent = 'Saisis ta première pesée'; ecart.className = 'pastille'; }
-    else {
-      const e = m - plan;
-      ecart.textContent = Math.abs(e) < 0.5 ? 'Sur la courbe' : e > 0 ? `${fr(e)} kg au-dessus du plan` : `${fr(-e)} kg d’avance`;
-      ecart.className = 'pastille ' + (e > 1.5 ? 'retard' : 'bien');
-    }
-    const r = rythme(etat.pesees, d);
-    $('rythme').textContent = r === null ? '' : `Rythme sur 3 semaines : ${fr(r, 2)} kg par semaine. `;
-    $('conseil').textContent = conseil(r, d);
-
-    const s = seancePrevue(d), sem = semaine(d);
-    $('jour').textContent = JOURS[new Date().getDay()] + (sem ? `, semaine ${sem}` : '');
-    $('seance-titre').textContent = s ? s.titre + (s.option ? ' (en option)' : '') : sem ? 'Repos' : 'Le plan commence mardi 5 janvier';
-    $('seance-detail').textContent = s ? s.detail : sem ? '10 min de mobilité si tu veux : hanches, chevilles, épaules.' : 'D’ici là : pèse-toi et prends rendez-vous pour ton bilan médical.';
-    const fait = !!etat.seances[d];
-    $('seance-faite').textContent = fait ? 'Séance faite ✓ (annuler)' : 'Marquer la séance comme faite';
-    $('seance-faite').className = fait ? 'secondaire' : '';
-    $('seance-faite').hidden = !s;
-
-    // Semaine en cours : séances faites sur séances prévues.
-    const lundi = jour(d) - ((new Date(jour(d) * 86400000).getUTCDay() + 6) % 7);
-    let prevues = 0, faites = 0;
-    for (let i = 0; i < 7; i++) {
-      const k = iso(lundi + i), p = seancePrevue(k);
-      if (p && !p.option) prevues++;
-      if (etat.seances[k]) faites++;
-    }
-    $('bilan-semaine').textContent = sem ? `Cette semaine : ${faites} séance${faites > 1 ? 's' : ''} faite${faites > 1 ? 's' : ''} sur ${prevues} prévue${prevues > 1 ? 's' : ''}.` : '';
-
-    if (etat.pesees[d] !== undefined && document.activeElement !== $('poids')) $('poids').value = String(etat.pesees[d]).replace('.', ',');
-    courbe();
-    historique();
-    $('etat-sync').textContent = sync.jeton ? `Relié à ${sync.proprietaire}/${sync.depot}.` : 'Pas encore relié : tes données restent sur ce téléphone.';
+    for (const b of document.querySelectorAll('nav button')) b.setAttribute('aria-current', b.dataset.vue === vue ? 'page' : 'false');
+    const v = $('vue');
+    v.textContent = '';
+    if (!plan) { v.append(el('h1', { text: document.title }), carte(el('p', { text: 'Aucun plan n’est chargé. Connecte-toi à Internet et rouvre l’app, ou importe un plan dans l’onglet Plus.' }))); if (vue === 'plus') v.append(...vuePlus()); return; }
+    v.append(...({ jour: vueJour, seance: vueSeance, suivi: vueSuivi, plus: vuePlus })[vue]());
   }
 
-  function courbe() {
-    const L = 340, H = 240, g = 34, dr = 10, ht = 12, bs = 24;
-    const d0 = jour(DEPART), d1 = jour('2027-12-31');
-    const x = (d) => g + (d - d0) / (d1 - d0) * (L - g - dr);
-    const y = (kg) => ht + (90 - kg) / (90 - 66) * (H - ht - bs);
-    const svg = $('courbe');
-    const ns = 'http://www.w3.org/2000/svg';
-    svg.textContent = '';
-    const el = (nom, attrs, texte) => {
-      const e = document.createElementNS(ns, nom);
-      for (const k in attrs) e.setAttribute(k, attrs[k]);
-      if (texte !== undefined) e.textContent = texte;
-      svg.appendChild(e);
-      return e;
+  const nomMesure = (id) => (plan.mesures.find((m) => m.id === id) || { nom: id, unite: '' });
+  const nomExo = (id) => (plan.exercices || []).find((e) => e.id === id) || { nom: id };
+
+  // ----- Aujourd'hui -----
+  function vueJour() {
+    const d = auj(), blocs = [el('h1', { text: document.title })];
+    for (const o of plan.objectifs || []) {
+      const m = nomMesure(o.mesure), valeurs = etat.mesures[o.mesure] || {};
+      const moy = moyenne7(valeurs, d), cible = interpole(o.jalons, d);
+      const baisse = o.jalons[o.jalons.length - 1][1] < o.jalons[0][1];
+      let texte = 'Aucune mesure cette semaine', classe = 'pastille';
+      if (moy !== null) {
+        const retard = baisse ? moy - cible : cible - moy;
+        texte = Math.abs(retard) < 0.5 ? 'Sur la courbe' : retard > 0 ? `${fr(retard)} ${m.unite} de retard sur le plan` : `${fr(-retard)} ${m.unite} d’avance`;
+        classe = 'pastille ' + (retard > 1.5 ? 'retard' : 'bien');
+      }
+      const r = rythme(valeurs, d, o.jalons);
+      blocs.push(carte(
+        el('div', { class: 'chiffres' },
+          el('div', {}, el('span', { text: `${m.nom}, moyenne sur 7 jours` }), el('strong', { text: moy === null ? '–' : `${fr(moy)} ${m.unite}` })),
+          el('div', {}, el('span', { text: 'Le plan aujourd’hui' }), el('strong', { text: `${fr(cible)} ${m.unite}` }))),
+        el('span', { class: classe, text: texte }),
+        el('p', { class: 'discret espace', text: (r === null ? '' : `Sur 3 semaines : ${fr(r, 2)} ${m.unite} par semaine. `) + conseil(o, r, d) })));
+    }
+    const quotidiennes = plan.mesures.filter((m) => m.quotidien);
+    if (quotidiennes.length) blocs.push(carte(el('h2', { text: 'Mesures du jour' }), ...quotidiennes.map((m) => formulaireMesure(m))));
+
+    const p = prevu(plan, d), sem = semaineDe(plan, d), fait = etat.journal.filter((e) => e.date === d);
+    const c = carte(el('p', { class: 'discret', text: JOURS[new Date().getDay()] + (sem ? `, semaine ${sem}` : '') }));
+    if (p && p.avant) c.append(el('h2', { text: `Le programme commence le ${dateCourte(plan.debut)}` }));
+    else if (p && p.fin) c.append(el('h2', { text: 'Le programme est terminé' }), el('p', { text: 'Demande la suite à Claude, puis importe le nouveau plan dans l’onglet Plus.' }));
+    else if (!p) c.append(el('h2', { text: 'Repos' }), el('p', { text: plan.repos || '' }));
+    else c.append(el('h2', { text: p.seance.nom + (p.option ? ' (en option)' : '') }), el('p', { text: p.seance.consigne || '' }),
+      el('button', { class: 'large', type: 'button', text: etat.enCours ? 'Reprendre la séance' : 'Commencer la séance', onclick: () => { if (!etat.enCours) demarrer(p.id); aller('seance'); } }));
+    if (fait.length) c.append(el('p', { class: 'pastille bien espace', text: `Fait aujourd’hui : ${fait.map((e) => e.nom).join(', ')}` }));
+    if (sem) {
+      const lundi = jour(d) - ((jourSemaine(d) + 6) % 7);
+      let prevues = 0, faites = 0;
+      for (let i = 0; i < 7; i++) { const k = iso(lundi + i), q = prevu(plan, k); if (q && q.id && !q.option) prevues++; faites += etat.journal.filter((e) => e.date === k).length; }
+      c.append(el('p', { class: 'discret espace', text: `Cette semaine : ${faites} séance${faites > 1 ? 's' : ''} faite${faites > 1 ? 's' : ''} sur ${prevues} prévue${prevues > 1 ? 's' : ''}.` }));
+    }
+    blocs.push(c);
+    return blocs;
+  }
+
+  function formulaireMesure(m, apres) {
+    const d = auj(), actuel = (etat.mesures[m.id] || {})[d];
+    const input = el('input', { id: 'mesure-' + m.id, inputmode: 'decimal', autocomplete: 'off', value: actuel === undefined ? '' : String(actuel).replace('.', ',') });
+    return el('form', { onsubmit: (e) => {
+      e.preventDefault();
+      const v = nombre(input.value, 0, 100000);
+      if (v === null) { message(`Saisis un nombre pour ${m.nom.toLowerCase()}.`, true); return; }
+      (etat.mesures[m.id] = etat.mesures[m.id] || {})[d] = v;
+      if (enregistrer()) message(`${m.nom} enregistré.`);
+      if (apres) apres(); else afficher();
+    } }, champ(`${m.nom}${m.unite ? ' en ' + m.unite : ''}`, input), el('button', { type: 'submit', text: 'Enregistrer' }));
+  }
+
+  // ----- Séance -----
+  function demarrer(id) { etat.enCours = { id, date: auj(), valeurs: {} }; enregistrer(); }
+  function saisie(cle, props) {
+    const c = etat.enCours;
+    return el('input', Object.assign({ id: 'c-' + cle, autocomplete: 'off', value: c.valeurs[cle] === undefined ? '' : c.valeurs[cle], oninput: (e) => { c.valeurs[cle] = e.target.value; enregistrer(); } }, props));
+  }
+  function lancerRepos(secondes, sortie) {
+    clearInterval(minuteur);
+    let reste = secondes;
+    const tic = () => {
+      sortie.textContent = reste > 0 ? `Repos : ${reste} s` : 'Repos terminé';
+      if (reste <= 0) { clearInterval(minuteur); if (navigator.vibrate) navigator.vibrate([200, 100, 200]); }
+      reste--;
     };
-    el('rect', { x: g, y: y(ZONE.haut), width: L - g - dr, height: y(ZONE.bas) - y(ZONE.haut), class: 'zone' });
-    for (const kg of [70, 75, 80, 85, 90]) {
-      el('line', { x1: g, x2: L - dr, y1: y(kg), y2: y(kg), class: 'grille' });
-      el('text', { x: g - 6, y: y(kg) + 4, 'text-anchor': 'end', class: 'axe' }, String(kg));
+    tic();
+    minuteur = setInterval(tic, 1000);
+  }
+
+  function vueSeance() {
+    const c = etat.enCours;
+    if (!c || !plan.seances[c.id]) {
+      const select = el('select', { id: 'choix-seance' }, ...Object.entries(plan.seances).map(([id, s]) => el('option', { value: id, text: s.nom + (s.type === 'musculation' ? ` (${s.exercices.length} exercices)` : '') })));
+      const p = prevu(plan, auj());
+      if (p && p.id) select.value = p.id;
+      return [el('h1', { text: 'Séance' }), carte(el('p', { class: 'discret', text: 'Aucune séance en cours. Choisis celle que tu veux faire.' }),
+        el('form', { onsubmit: (e) => { e.preventDefault(); demarrer(select.value); afficher(); } }, champ('Séance', select), el('button', { type: 'submit', text: 'Commencer' })))];
     }
-    ['janv.', 'avr.', 'juil.', 'oct.'].forEach((nom, i) => el('text', { x: x(jour(`2027-${String(i * 3 + 1).padStart(2, '0')}-01`)), y: H - 6, class: 'axe' }, nom));
-    el('polyline', { points: JALONS.map(([d, kg]) => `${x(jour(d)).toFixed(1)},${y(kg).toFixed(1)}`).join(' '), class: 'trait-plan' });
-    const dates = Object.keys(etat.pesees).sort();
-    for (const d of dates) el('circle', { cx: x(jour(d)), cy: y(etat.pesees[d]), r: 2, class: 'pesee' });
+    const s = plan.seances[c.id], blocs = [el('h1', { text: s.nom })];
+    if (s.consigne) blocs.push(carte(el('p', { text: s.consigne })));
+    if (s.type === 'musculation') {
+      const sortie = el('p', { class: 'minuteur', role: 'status', text: '' });
+      blocs.push(sortie);
+      for (const e of s.exercices) {
+        const x = nomExo(e.id), avant = dernierePerf(etat.journal, e.id, null);
+        const lignes = [];
+        const nb = Math.max(e.series, +(c.valeurs[`n-${e.id}`] || 0));
+        for (let i = 0; i < nb; i++) {
+          const kgDefaut = avant && avant.series[Math.min(i, avant.series.length - 1)].kg;
+          if (c.valeurs[`${e.id}-${i}-kg`] === undefined && kgDefaut) c.valeurs[`${e.id}-${i}-kg`] = String(kgDefaut).replace('.', ',');
+          lignes.push(el('div', { class: 'serie' }, el('span', { text: `Série ${i + 1}` }),
+            saisie(`${e.id}-${i}-kg`, { inputmode: 'decimal', placeholder: 'kg', 'aria-label': `${x.nom}, série ${i + 1}, charge en kg` }),
+            saisie(`${e.id}-${i}-reps`, { inputmode: 'numeric', placeholder: 'rép.', 'aria-label': `${x.nom}, série ${i + 1}, répétitions` })));
+        }
+        blocs.push(carte(el('h2', { text: x.nom }),
+          el('p', { class: 'discret', text: `${e.series} séries de ${e.reps}.` + (x.consigne ? ' ' + x.consigne : '') }),
+          el('p', { class: 'discret', text: avant ? `Dernière fois (${dateCourte(avant.date)}) : ${avant.series.map((q) => `${q.kg ? fr(q.kg) + ' kg × ' : ''}${q.reps}`).join(', ')}` : 'Première fois : commence léger.' }),
+          ...lignes,
+          el('div', { class: 'rangee' },
+            el('button', { class: 'secondaire', type: 'button', text: 'Ajouter une série', onclick: () => { c.valeurs[`n-${e.id}`] = nb + 1; enregistrer(); afficher(); } }),
+            el('button', { class: 'secondaire', type: 'button', text: `Repos ${s.repos || 90} s`, onclick: () => lancerRepos(s.repos || 90, sortie) }))));
+      }
+    } else {
+      const a = (plan.activites || []).find((q) => q.id === s.activite);
+      blocs.push(carte(el('h2', { text: a.nom }), el('div', { class: 'grille' }, ...a.champs.map((f) => champ(`${f.nom}${f.unite ? ' en ' + f.unite : ''}`, saisie('f-' + f.id, { inputmode: 'decimal' }))))));
+    }
+    blocs.push(carte(el('h2', { text: 'Bilan' }),
+      el('div', { class: 'grille' },
+        champ('Effort ressenti, de 1 à 10', saisie('effort', { inputmode: 'numeric' })),
+        champ('Note libre', saisie('note', {}))),
+      el('button', { class: 'large', type: 'button', text: 'Terminer et enregistrer', onclick: terminer }),
+      el('button', { class: 'large secondaire', type: 'button', text: 'Abandonner cette séance', onclick: (ev) => {
+        if (ev.target.dataset.sur) { etat.enCours = null; enregistrer(); clearInterval(minuteur); aller('jour'); }
+        else { ev.target.dataset.sur = '1'; ev.target.textContent = 'Appuie encore pour confirmer l’abandon'; }
+      } })));
+    return blocs;
+  }
+
+  function terminer() {
+    const c = etat.enCours, s = plan.seances[c.id];
+    const entree = { date: c.date, seance: c.id, nom: s.nom, type: s.type };
+    if (s.type === 'musculation') {
+      entree.series = [];
+      for (const e of s.exercices) {
+        const nb = Math.max(e.series, +(c.valeurs[`n-${e.id}`] || 0));
+        for (let i = 0; i < nb; i++) {
+          const reps = nombre(c.valeurs[`${e.id}-${i}-reps`], 1, 10000), kg = nombre(c.valeurs[`${e.id}-${i}-kg`], 0, 1000);
+          if (reps !== null) entree.series.push({ ex: e.id, kg: kg || 0, reps });
+        }
+      }
+      if (!entree.series.length) { message('Saisis au moins une série avec ses répétitions.', true); return; }
+    } else {
+      entree.activite = s.activite;
+      entree.champs = {};
+      for (const f of (plan.activites.find((q) => q.id === s.activite) || { champs: [] }).champs) { const v = nombre(c.valeurs['f-' + f.id], 0, 1000000); if (v !== null) entree.champs[f.id] = v; }
+      if (!Object.keys(entree.champs).length) { message('Saisis au moins une valeur, par exemple la durée.', true); return; }
+    }
+    const effort = nombre(c.valeurs.effort, 1, 10);
+    if (effort !== null) entree.effort = effort;
+    if (c.valeurs.note) entree.note = String(c.valeurs.note).slice(0, 300);
+    etat.journal.push(entree);
+    etat.journal.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+    etat.enCours = null;
+    clearInterval(minuteur);
+    if (enregistrer()) message('Séance enregistrée.');
+    aller('jour');
+  }
+
+  // ----- Suivi -----
+  function courbe(valeurs, objectif, lisser) {
+    const ns = 'http://www.w3.org/2000/svg', L = 340, H = 220, g = 36, dr = 10, ht = 12, bs = 24;
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', `0 0 ${L} ${H}`);
+    svg.setAttribute('role', 'img');
+    svg.setAttribute('aria-label', 'Courbe des mesures');
+    const dates = Object.keys(valeurs).sort();
+    const jalons = objectif ? objectif.jalons : null;
+    const tous = dates.map((d) => valeurs[d]).concat(jalons ? jalons.map((j) => j[1]) : [], objectif && objectif.zone ? objectif.zone : []);
+    if (!tous.length) return el('p', { class: 'discret', text: 'Aucune mesure pour l’instant.' });
+    let bas = Math.min(...tous), haut = Math.max(...tous);
+    const marge = (haut - bas) * 0.1 || 1; bas -= marge; haut += marge;
+    const d0 = jalons ? Math.min(jour(jalons[0][0]), jour(dates[0] || jalons[0][0])) : jour(dates[0]);
+    const d1 = jalons ? jour(jalons[jalons.length - 1][0]) : Math.max(jour(dates[dates.length - 1]), d0 + 28);
+    const x = (d) => g + Math.min(1, Math.max(0, (d - d0) / (d1 - d0))) * (L - g - dr), y = (v) => ht + (haut - v) / (haut - bas) * (H - ht - bs);
+    const trace = (nom, attrs, texte) => { const e = document.createElementNS(ns, nom); for (const k in attrs) e.setAttribute(k, attrs[k]); if (texte !== undefined) e.textContent = texte; svg.appendChild(e); };
+    if (objectif && objectif.zone) trace('rect', { x: g, y: y(objectif.zone[1]), width: L - g - dr, height: y(objectif.zone[0]) - y(objectif.zone[1]), class: 'zone' });
+    for (let i = 0; i <= 4; i++) { const v = bas + (haut - bas) * i / 4; trace('line', { x1: g, x2: L - dr, y1: y(v), y2: y(v), class: 'grille-svg' }); trace('text', { x: g - 6, y: y(v) + 4, 'text-anchor': 'end', class: 'axe' }, fr(v, haut - bas < 8 ? 1 : 0)); }
+    trace('text', { x: g, y: H - 6, class: 'axe' }, dateCourte(iso(d0)));
+    trace('text', { x: L - dr, y: H - 6, 'text-anchor': 'end', class: 'axe' }, dateCourte(iso(d1)));
+    if (jalons) trace('polyline', { points: jalons.map(([d, v]) => `${x(jour(d)).toFixed(1)},${y(v).toFixed(1)}`).join(' '), class: 'trait-plan' });
+    for (const d of dates) trace('circle', { cx: x(jour(d)), cy: y(valeurs[d]), r: 2.2, class: 'point' });
     if (dates.length) {
-      el('polyline', { points: dates.map((d) => `${x(jour(d)).toFixed(1)},${y(moyenne7(etat.pesees, d)).toFixed(1)}`).join(' '), class: 'trait-moyenne' });
+      const val = (d) => (lisser ? moyenne7(valeurs, d) : valeurs[d]);
+      trace('polyline', { points: dates.map((d) => `${x(jour(d)).toFixed(1)},${y(val(d)).toFixed(1)}`).join(' '), class: 'trait-moyenne' });
       const der = dates[dates.length - 1];
-      el('circle', { cx: x(jour(der)), cy: y(moyenne7(etat.pesees, der)), r: 4.5, class: 'dernier' });
+      trace('circle', { cx: x(jour(der)), cy: y(val(der)), r: 4.5, class: 'dernier' });
     }
+    return svg;
   }
 
-  function historique() {
-    const liste = $('historique');
-    liste.textContent = '';
-    const dates = [...new Set([...Object.keys(etat.pesees), ...Object.keys(etat.mesures)])].sort().reverse().slice(0, 30);
-    if (!dates.length) { const li = document.createElement('li'); li.textContent = 'Aucune donnée pour l’instant.'; liste.appendChild(li); return; }
-    for (const d of dates) {
-      const li = document.createElement('li');
-      const m = etat.mesures[d] || {};
-      const parts = [];
-      if (etat.pesees[d] !== undefined) parts.push(fr(etat.pesees[d]) + ' kg');
-      if (m.taille) parts.push('taille ' + fr(m.taille) + ' cm');
-      if (m.grasse) parts.push('masse grasse ' + fr(m.grasse) + ' %');
-      const date = document.createElement('span');
-      date.textContent = new Date(jour(d) * 86400000).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', timeZone: 'UTC' });
-      const val = document.createElement('span');
-      val.textContent = parts.join(' · ');
-      li.append(date, val);
-      liste.appendChild(li);
+  function vueSuivi() {
+    const blocs = [el('h1', { text: 'Suivi' })];
+    // Mesures
+    if (!mesureSuivie || !plan.mesures.some((m) => m.id === mesureSuivie)) mesureSuivie = plan.mesures[0].id;
+    const m = nomMesure(mesureSuivie), valeurs = etat.mesures[m.id] || {}, objectif = (plan.objectifs || []).find((o) => o.mesure === m.id);
+    const choix = el('select', { id: 'choix-mesure', onchange: (e) => { mesureSuivie = e.target.value; afficher(); } }, ...plan.mesures.map((q) => el('option', { value: q.id, text: q.nom })));
+    choix.value = m.id;
+    const dernieres = Object.keys(valeurs).sort().reverse().slice(0, 6);
+    blocs.push(carte(el('h2', { text: 'Mesures' }), champ('Mesure affichée', choix), courbe(valeurs, objectif, !!m.quotidien),
+      objectif ? el('p', { class: 'legende', text: '━ tes mesures   ┄ le plan' + (objectif.zone ? `   ▒ zone visée, ${fr(objectif.zone[0])} à ${fr(objectif.zone[1])} ${m.unite}` : '') }) : null,
+      formulaireMesure(m),
+      el('ul', { class: 'liste' }, ...dernieres.map((d) => el('li', {}, el('span', { text: dateCourte(d) }), el('span', { text: `${fr(valeurs[d])} ${m.unite}` }))))));
+
+    // Progression par exercice
+    const faits = [...new Set(etat.journal.flatMap((e) => (e.series || []).map((s) => s.ex)))];
+    if (faits.length) {
+      if (!exoSuivi || !faits.includes(exoSuivi)) exoSuivi = faits[0];
+      const sel = el('select', { id: 'choix-exo', onchange: (e) => { exoSuivi = e.target.value; afficher(); } }, ...faits.map((id) => el('option', { value: id, text: nomExo(id).nom })));
+      sel.value = exoSuivi;
+      const lignes = etat.journal.filter((e) => (e.series || []).some((s) => s.ex === exoSuivi)).slice(-8).reverse().map((e) => {
+        const s = e.series.filter((q) => q.ex === exoSuivi);
+        return el('li', {}, el('span', { text: dateCourte(e.date) }), el('span', { text: s.map((q) => `${q.kg ? fr(q.kg) + ' kg × ' : ''}${q.reps}`).join(', ') }));
+      });
+      blocs.push(carte(el('h2', { text: 'Progression par exercice' }), champ('Exercice', sel), el('ul', { class: 'liste' }, ...lignes)));
     }
+
+    // Journal des séances
+    const recentes = etat.journal.slice(-8).reverse();
+    blocs.push(carte(el('h2', { text: 'Dernières séances' }), recentes.length ? el('ul', { class: 'liste' }, ...recentes.map((e) => {
+      const detail = e.champs ? Object.entries(e.champs).map(([k, v]) => { const a = (plan.activites || []).find((q) => q.id === e.activite); const f = a && a.champs.find((q) => q.id === k); return `${fr(v)} ${f ? f.unite : ''}`.trim(); }).join(', ') : e.series ? `${e.series.length} séries` : '';
+      return el('li', {}, el('span', { text: `${dateCourte(e.date)} · ${e.nom}` }), el('span', { text: detail + (e.effort ? ` · effort ${e.effort}` : '') }));
+    })) : el('p', { class: 'discret', text: 'Aucune séance enregistrée.' })));
+
+    // Douleurs et gênes
+    const zone = el('select', { id: 'douleur-zone' }, ...ZONES.map((z) => el('option', { value: z, text: z })));
+    const intensite = el('input', { id: 'douleur-intensite', inputmode: 'numeric', autocomplete: 'off' });
+    const note = el('input', { id: 'douleur-note', autocomplete: 'off' });
+    blocs.push(carte(el('h2', { text: 'Douleurs et gênes' }),
+      el('form', { onsubmit: (e) => {
+        e.preventDefault();
+        const v = nombre(intensite.value, 0, 10);
+        if (v === null) { message('Donne une intensité de 0 à 10.', true); return; }
+        etat.douleurs.push({ date: auj(), zone: zone.value, intensite: v, note: note.value.slice(0, 300) });
+        if (enregistrer()) message('Noté.');
+        afficher();
+      } }, champ('Zone', zone), champ('Intensité, de 0 à 10', intensite), champ('Contexte : exercice, mouvement…', note), el('button', { type: 'submit', text: 'Noter' })),
+      el('ul', { class: 'liste' }, ...etat.douleurs.slice(-6).reverse().map((q) => el('li', {}, el('span', { text: `${dateCourte(q.date)} · ${q.zone}` }), el('span', { text: `${q.intensite}/10${q.note ? ' · ' + q.note : ''}` }))))));
+
+    // Tests
+    if ((plan.tests || []).length) blocs.push(carte(el('h2', { text: 'Tests' }), ...plan.tests.map((t) => {
+      const passes = etat.tests.filter((q) => q.id === t.id), der = passes[passes.length - 1];
+      const input = el('input', { id: 'test-' + t.id, inputmode: 'decimal', autocomplete: 'off' });
+      return el('form', { class: 'test', onsubmit: (e) => {
+        e.preventDefault();
+        const v = nombre(input.value, 0, 100000);
+        if (v === null) { message('Saisis un nombre.', true); return; }
+        etat.tests.push({ date: auj(), id: t.id, val: v });
+        if (enregistrer()) message('Test enregistré.');
+        afficher();
+      } }, champ(`${t.nom}${t.unite ? ' en ' + t.unite : ''}`, input), el('button', { type: 'submit', text: 'Enregistrer' }),
+      el('p', { class: 'discret plein', text: (der ? `Dernier : ${fr(der.val, 2)} ${t.unite} le ${dateCourte(der.date)}.` : 'Pas encore passé.') + (t.cible !== undefined ? ` Cible : ${t.sens === 'bas' ? 'moins de ' : ''}${fr(t.cible, 2)} ${t.unite}` : '') }));
+    })));
+    return blocs;
   }
 
-  // ----- Saisie -----
-  const nombre = (id, min, max) => {
-    const v = parseFloat($(id).value.replace(',', '.'));
-    return Number.isFinite(v) && v >= min && v <= max ? Math.round(v * 10) / 10 : null;
-  };
-  $('form-poids').addEventListener('submit', (e) => {
-    e.preventDefault();
-    const v = nombre('poids', 40, 200);
-    if (v === null) { message('Saisis un poids entre 40 et 200 kg.', true); return; }
-    etat.pesees[auj()] = v;
-    enregistrer();
-    message('Pesée enregistrée.');
-  });
-  $('seance-faite').addEventListener('click', () => {
-    const d = auj();
-    if (etat.seances[d]) delete etat.seances[d];
-    else etat.seances[d] = (seancePrevue(d) || { titre: 'Séance' }).titre;
-    enregistrer();
-  });
-  $('form-mesures').addEventListener('submit', (e) => {
-    e.preventDefault();
-    const t = nombre('taille', 50, 200), gr = nombre('grasse', 3, 70);
-    if (t === null && gr === null) { message('Saisis un tour de taille ou une masse grasse.', true); return; }
-    const m = Object.assign({}, etat.mesures[auj()]);
-    if (t !== null) m.taille = t;
-    if (gr !== null) m.grasse = gr;
-    etat.mesures[auj()] = m;
-    $('form-mesures').reset();
-    enregistrer();
-    message('Mesure enregistrée.');
-  });
-
-  // ----- Lien avec GitHub : le fichier data/suivi.json est celui que Claude lit -----
-  const api = () => `https://api.github.com/repos/${encodeURIComponent(sync.proprietaire)}/${encodeURIComponent(sync.depot)}/contents/data/suivi.json`;
-  const entetes = () => ({ Authorization: 'Bearer ' + sync.jeton, Accept: 'application/vnd.github+json' });
-  const b64 = (s) => btoa(String.fromCharCode(...new TextEncoder().encode(s)));
-  const deb64 = (s) => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/\s/g, '')), (c) => c.charCodeAt(0)));
-  let enCours = false, aRefaire = false;
-
-  async function distant() {
-    const r = await fetch(api(), { headers: entetes(), cache: 'no-store' });
-    if (r.status === 404) return null;
-    if (!r.ok) throw new Error('GitHub a répondu ' + r.status);
-    const j = await r.json();
-    return { sha: j.sha, donnees: JSON.parse(deb64(j.content)) };
+  // ----- Plus : plan et données -----
+  function vuePlus() {
+    const zonePlan = el('textarea', { id: 'texte-plan', rows: 4, placeholder: 'Colle ici le plan envoyé par Claude' });
+    const zoneDonnees = el('textarea', { id: 'texte-donnees', rows: 4, placeholder: 'Colle ici une sauvegarde' });
+    const export_ = () => JSON.stringify({ app: 'suivi', plan: plan ? plan.nom : null, etat });
+    return [el('h1', { text: 'Plan et données' }),
+      carte(el('h2', { text: 'Envoyer mes données à Claude' }),
+        el('p', { class: 'discret', text: 'Copie tes données, puis colle-les dans la conversation. C’est aussi ta sauvegarde.' }),
+        el('button', { class: 'large', type: 'button', text: 'Copier mes données', onclick: async () => { try { await navigator.clipboard.writeText(export_()); message('Données copiées.'); } catch (e) { message('La copie a été refusée par le téléphone.', true); } } }),
+        el('a', { class: 'bouton large secondaire', download: `suivi-${auj()}.json`, href: 'data:application/json;charset=utf-8,' + encodeURIComponent(export_()), text: 'Télécharger un fichier de sauvegarde' })),
+      carte(el('h2', { text: 'Plan' }),
+        el('p', { text: plan ? `Plan chargé : ${plan.nom}.` : 'Aucun plan chargé.' }),
+        el('p', { class: 'discret', text: 'Quand ton plan change, Claude t’envoie un nouveau plan. Colle-le ici : tes données sont conservées.' }),
+        zonePlan,
+        el('button', { class: 'large', type: 'button', text: 'Importer ce plan', onclick: () => {
+          let p; try { p = JSON.parse(zonePlan.value); } catch (e) { message('Ce texte n’est pas un plan lisible. Copie-le en entier.', true); return; }
+          const err = validerPlan(p);
+          if (err.length) { message('Plan refusé : ' + err[0], true); return; }
+          plan = p; etat.enCours = null;
+          try { localStorage.setItem(CLE_PLAN, JSON.stringify(p)); } catch (e) { message('Le plan n’a pas pu être enregistré.', true); return; }
+          enregistrer(); message(`Plan « ${p.nom} » importé.`); aller('jour');
+        } })),
+      carte(el('h2', { text: 'Restaurer une sauvegarde' }),
+        el('p', { class: 'discret', text: 'Remplace toutes les données de ce téléphone par celles de la sauvegarde.' }),
+        zoneDonnees,
+        el('button', { class: 'large secondaire', type: 'button', text: 'Restaurer', onclick: (ev) => {
+          let s; try { s = JSON.parse(zoneDonnees.value); } catch (e) { message('Ce texte n’est pas une sauvegarde lisible.', true); return; }
+          const donnees = s && s.etat ? s.etat : s;
+          if (!donnees || typeof donnees !== 'object' || (!donnees.v && !donnees.pesees)) { message('Ce texte n’est pas une sauvegarde de l’app.', true); return; }
+          if (!ev.target.dataset.sur) { ev.target.dataset.sur = '1'; ev.target.textContent = 'Appuie encore pour remplacer mes données'; return; }
+          etat = migrer(donnees); enregistrer(); message('Sauvegarde restaurée.'); aller('jour');
+        } }))];
   }
-  async function envoyer(silencieux) {
-    if (enCours) { aRefaire = true; return; }
-    enCours = true;
-    try {
-      const d = await distant();
-      const corps = { message: 'Suivi : ' + auj(), content: b64(JSON.stringify(etat, null, 1)) };
-      if (d) corps.sha = d.sha;
-      const r = await fetch(api(), { method: 'PUT', headers: entetes(), body: JSON.stringify(corps) });
-      if (!r.ok) throw new Error('GitHub a répondu ' + r.status);
-      if (!silencieux) message('Données envoyées.');
-    } catch (e) {
-      message('Envoi impossible pour l’instant (' + e.message + '). Tes données restent sur ce téléphone.', true);
-    }
-    enCours = false;
-    if (aRefaire) { aRefaire = false; envoyer(true); }
-  }
-  $('form-sync').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    sync = { proprietaire: $('proprietaire').value.trim(), depot: $('depot').value.trim(), jeton: $('jeton').value.trim() };
-    if (!sync.proprietaire || !sync.depot || !sync.jeton) { message('Remplis les trois champs.', true); return; }
-    try {
-      const d = await distant();
-      localStorage.setItem(CLE + ':sync', JSON.stringify(sync));
-      const vide = !Object.keys(etat.pesees).length && !Object.keys(etat.seances).length && !Object.keys(etat.mesures).length;
-      if (d && vide) { etat = Object.assign(etat, d.donnees); localStorage.setItem(CLE, JSON.stringify(etat)); message('Relié. Tes données ont été récupérées.'); }
-      else { await envoyer(true); message('Relié. Tes données sont envoyées.'); }
-      $('jeton').value = '';
-      afficher();
-    } catch (err) {
-      sync.jeton = '';
-      message('Connexion refusée (' + err.message + '). Vérifie le dépôt et le jeton.', true);
-    }
-  });
-  $('envoyer').addEventListener('click', () => (sync.jeton ? envoyer(false) : message('Relie d’abord l’app dans les réglages ci-dessous.', true)));
-  $('copier').addEventListener('click', async () => {
-    try { await navigator.clipboard.writeText(JSON.stringify(etat)); message('Données copiées.'); }
-    catch (e) { message('La copie a été refusée par le téléphone.', true); }
-  });
 
-  $('proprietaire').value = sync.proprietaire;
-  $('depot').value = sync.depot;
-  onglet('jour');
   afficher();
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 })();
